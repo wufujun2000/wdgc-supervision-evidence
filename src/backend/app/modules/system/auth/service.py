@@ -8,6 +8,7 @@ from typing import Any, NewType
 import ua_parser
 from fastapi import Request
 from redis.asyncio.client import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.enums import EnvironmentEnum, RedisInitKeyConfig
@@ -22,6 +23,7 @@ from app.core.security import (
     create_access_token,
     decode_access_token,
 )
+from app.core.tenant_context import TenantRequestContext
 from app.modules.system.auth.captcha_puzzle import build_puzzle
 from app.modules.system.log.crud import LoginLogCRUD
 from app.modules.system.log.schema import LoginLogCreateSchema
@@ -63,18 +65,31 @@ async def auto_register_login_user(
     avatar: str | None = None,
     fail_msg: str,
 ) -> UserModel:
-    """自动注册第三方登录用户：随机密码 + 默认角色（OAUTH_DEFAULT_ROLE_IDS）。
+    """自动注册第三方登录用户：随机密码 + 默认角色。
 
+    缺省授予种子 USER 角色（与 create_login_account 同口径）；OAUTH_DEFAULT_ROLE_IDS 显式配置时为运维覆盖。
     并发创建触发唯一约束等异常时，回退为按登录名再查一次（登录场景以拿到用户为准）。
     """
     auth = AuthSchema()
+    role_ids = list(settings.OAUTH_DEFAULT_ROLE_IDS)
+    if not role_ids:
+        # C3/E2-01：第三方未认证自动注册不得默认平台 ADMIN，按 code 解析种子 USER（data_scope=1 仅本人）
+        from app.modules.system.role.model import RoleModel  # 延迟导入：登录链路不新增导入期依赖
+
+        default_role = (
+            await db.execute(select(RoleModel).where(RoleModel.code == "USER", RoleModel.is_deleted == False))  # noqa: E712
+        ).scalars().first()
+        if default_role:
+            role_ids = [default_role.id]
+        else:
+            logger.warning("种子角色 USER（普通用户）缺失，第三方自动注册账号 {} 未分配默认角色", username)
     reg = UserCreateSchema(
         username=username,
         password=secrets.token_urlsafe(24),
         name=(display_name or username)[:32],
         mobile=mobile,
         avatar=avatar,
-        role_ids=list(settings.OAUTH_DEFAULT_ROLE_IDS),
+        role_ids=role_ids,
     )
     try:
         await UserService(auth, db).create(data=reg)
@@ -257,6 +272,7 @@ class LoginService:
             user=user,
             login_type=login_form.login_type,
             login_location=login_location,
+            db=db,
         )
 
         await _write_login_log(
@@ -311,6 +327,7 @@ class LoginService:
         login_location: str | None,
         ua_result: Any,
         login_type: str,
+        tenant_id: int | None = None,
     ) -> dict:
         """构建会话信息字典
 
@@ -323,6 +340,7 @@ class LoginService:
         - login_location (str): 登录地点
         - ua_result: User-Agent 解析结果
         - login_type (str): 登录类型
+        - tenant_id (int | None): 所属租户ID（经 biz_tenant_user 绑定解析；平台域用户为 None）
 
         返回:
         - dict: 会话信息字典
@@ -347,6 +365,7 @@ class LoginService:
             "browser": ua_result.user_agent.family if ua_result.user_agent else "Unknown",
             "login_time": user.last_login,
             "login_type": login_type,
+            "tenant_id": tenant_id,
         }
 
     @classmethod
@@ -357,11 +376,15 @@ class LoginService:
         user: UserModel,
         login_type: str,
         login_location: str | None = None,
+        db: AsyncSession | None = None,
     ) -> JWTOutSchema:
         """创建访问令牌和刷新令牌。
 
         login_location 由调用方在登录前置流程中已解析时直接透传（账号密码登录），
         避免同一 IP 重复解析；为 None 时（OAuth/微信直连路径）在此解析。
+
+        db 传入时经 biz_tenant_user 绑定解析 tenant_id 写入会话快照（B0 只加字段，不改登录流程）；
+        不传 db 的调用方（单元测试直签）快照 tenant_id 为 None。
         """
         session_id = str(uuid.uuid4())
         ua_result = ua_parser.parse(request.headers.get("user-agent") or "")
@@ -377,6 +400,15 @@ class LoginService:
 
         permissions, menu_ids = LoginService._collect_permissions(user)
 
+        tenant_id: int | None = None
+        if db is not None and user.id:
+            from app.modules.platform.member.crud import get_first_active_member  # 延迟导入：登录链路不新增导入期依赖
+
+            # 登录是平台域动作：显式清空残留租户上下文，防钩子误过滤成员查询
+            TenantRequestContext.clear()
+            member = await get_first_active_member(db, user.id)
+            tenant_id = member.tenant_id if member else None
+
         session_dict = LoginService._build_session_dict(
             user=user,
             session_id=session_id,
@@ -386,6 +418,7 @@ class LoginService:
             login_location=login_location,
             ua_result=ua_result,
             login_type=login_type,
+            tenant_id=tenant_id,
         )
         # 会话创建时间（UTC）：滑动续期的绝对存活上限判据，见 dependencies._authenticate
         session_dict["created_at"] = datetime.now(UTC).isoformat()

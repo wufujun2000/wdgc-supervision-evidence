@@ -17,7 +17,7 @@ def _svc(monkeypatch: pytest.MonkeyPatch, user_crud, dept_crud=None):
     if dept_crud is not None:
         monkeypatch.setattr(mod, "DeptCRUD", dept_crud)
     s = UserService.__new__(UserService)
-    s.auth = SimpleNamespace(user=SimpleNamespace(id=99))
+    s.auth = SimpleNamespace(user=SimpleNamespace(id=99, tenant_id=None))
     s.db = object()
     return s
 
@@ -145,6 +145,12 @@ async def test_set_available_protection(monkeypatch: pytest.MonkeyPatch) -> None
     class U2(U):
         async def get_list(self, **kw): return [SimpleNamespace(id=1, is_superuser=False)]
     s2 = _svc(monkeypatch, U2)
+    # 本用例只覆盖原生 set_available 基础分支；跨租户 Owner 与竞态由集成/MySQL 用例验证。
+    async def _owner_guard_noop(user_ids):
+        return None
+
+    monkeypatch.setattr(s2, "_reject_if_current_owner", _owner_guard_noop)
+    monkeypatch.setattr(s2, "_assert_no_owner_after_write", _owner_guard_noop)
     await s2.set_available(BatchSetAvailable(ids=[1], status=1))
 
 

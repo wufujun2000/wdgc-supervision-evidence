@@ -3,7 +3,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import Depends, Request, WebSocket
+from fastapi import Depends, Header, Request, WebSocket
 from redis.asyncio.client import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +16,7 @@ from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.redis_crud import RedisCURD
 from app.core.security import OAuth2Schema, decode_access_token
+from app.core.tenant_context import TenantRequestContext
 
 
 async def db_getter() -> AsyncGenerator[AsyncSession, None]:
@@ -25,7 +26,11 @@ async def db_getter() -> AsyncGenerator[AsyncSession, None]:
     读操作也走这个事务（牺牲一点 MVCC 隔离换取读已写一致性）。
     """
     async with async_db_session() as session, session.begin():
-        yield session
+        try:
+            yield session
+        finally:
+            # 请求结束即清理租户上下文：防残留上下文误过滤后续平台域查询/登录绑定解析
+            TenantRequestContext.clear()
 
 
 async def redis_getter(request: Request) -> Redis:
@@ -44,9 +49,24 @@ async def get_current_user(
     db: AsyncSession = Depends(db_getter),
     redis: Redis = Depends(redis_getter),
     token: str = Depends(OAuth2Schema),
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    request: Request = None,
 ) -> AuthSchema:
-    """获取当前用户"""
-    return await _authenticate(token, db, redis)
+    """获取当前用户（X-Tenant-Id 仅作租户选择，成员归属由服务端校验）"""
+    # M-04：平台域请求（如专门权限的所有权移交）不被操作者所属租户的冻结状态误拦；
+    # 系统/租户域保持 H-02 冻结即失效语义
+    path = request.url.path if request is not None else ""
+    allow_frozen_platform = path.startswith(("/platform/", "/api/v1/platform/"))
+    # C1：平台权限账号缺省解析下的公共自查（current/info）不清退会话，保留兜底移交入口；
+    allow_frozen_self_info = path in ("/system/user/current/info", "/api/v1/system/user/current/info")
+    return await _authenticate(
+        token,
+        db,
+        redis,
+        selected_tenant_id=x_tenant_id,
+        allow_frozen_platform=allow_frozen_platform,
+        allow_frozen_self_info=allow_frozen_self_info,
+    )
 
 
 WS_TOKEN_SUBPROTOCOL = "access_token"
@@ -87,12 +107,26 @@ async def websocket_authenticate(websocket: WebSocket) -> tuple[AuthSchema, str 
     return auth, subprotocol
 
 
+async def _purge_session(redis: Redis, session_id: str) -> None:
+    """清理会话全套 Redis 键（USER_SESSION/ACCESS/REFRESH），停用/冻结会话不留存。"""
+    await RedisCURD(redis).delete(
+        f"{RedisInitKeyConfig.USER_SESSION.key}:{session_id}",
+        f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}",
+        f"{RedisInitKeyConfig.REFRESH_TOKEN.key}:{session_id}",
+    )
+
+
 async def _authenticate(
     token: str,
     db: AsyncSession,
     redis: Redis,
+    selected_tenant_id: int | None = None,
+    allow_frozen_platform: bool = False,
+    allow_frozen_self_info: bool = False,
 ) -> AuthSchema:
     """核心认证逻辑（HTTP 与 WebSocket 共享）"""
+    # 每次认证先清空租户上下文：TestClient 复用线程/后台任务防串号
+    TenantRequestContext.clear()
     if not token:
         raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
 
@@ -163,6 +197,7 @@ async def _authenticate(
     user_id = user_info.get("user_id")
 
     if user_status == 1:
+        await _purge_session(redis, session_id)
         raise CustomException(msg="用户已被停用", code=RET.UNAUTHORIZED.code)
 
     if not user_id:
@@ -179,9 +214,98 @@ async def _authenticate(
         .first()
     )
     if not user_obj:
+        await _purge_session(redis, session_id)
         raise CustomException(msg="用户不存在", code=RET.UNAUTHORIZED.code)
 
+    # H-02：实时校验用户启用状态（sys_user 0=启用 1=停用），快照 user_status 可能滞后
+    if user_obj.status != 0:
+        await _purge_session(redis, session_id)
+        raise CustomException(msg="用户已被停用", code=RET.UNAUTHORIZED.code)
+
+    # ADR-001：经有效租户成员（status=0）解析 tenant_id + member_id；X-Tenant-Id 仅作选择
+    from app.modules.platform.enterprise.model import EnterpriseModel  # 延迟导入：core 导入期不依赖业务层
+    from app.modules.tenant.member.model import BizTenantMemberModel
+
+    members = (
+        (
+            await db.execute(
+                select(BizTenantMemberModel)
+                .where(
+                    BizTenantMemberModel.user_id == user_id,
+                    BizTenantMemberModel.status == 0,
+                    BizTenantMemberModel.is_deleted == False,  # noqa: E712
+                )
+                .order_by(BizTenantMemberModel.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    tenant_id: int | None = None
+    member_id: int | None = None
+    if selected_tenant_id is not None:
+        target = next((m for m in members if m.tenant_id == selected_tenant_id), None)
+        if target is None:
+            raise CustomException(msg="当前账号不是所选租户的有效成员", code=RET.FORBIDDEN.code)
+        tenant_id, member_id = target.tenant_id, target.id
+    elif members:
+        # C1：缺省解析优先未冻结租户的最早有效成员，首租户冻结不误杀其余正常租户；
+        # 全部冻结时回退最早成员，由下方冻结校验统一拦截
+        active_tenant_ids = set(
+            (
+                await db.execute(
+                    select(EnterpriseModel.id).where(
+                        EnterpriseModel.id.in_({m.tenant_id for m in members}),
+                        EnterpriseModel.status == 1,
+                        EnterpriseModel.is_deleted == False,  # noqa: E712
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        chosen = next((m for m in members if m.tenant_id in active_tenant_ids), members[0])
+        tenant_id, member_id = chosen.tenant_id, chosen.id
+    elif user_info.get("is_impersonated"):
+        # 代管穿透（平台二期 P-PC-03 预留）：超管不做成员，目标租户来自会话快照
+        tenant_id = user_info.get("tenant_id")
+    if tenant_id is not None:
+        enterprise = (
+            (
+                await db.execute(
+                    select(EnterpriseModel).where(EnterpriseModel.id == tenant_id, EnterpriseModel.is_deleted == False)  # noqa: E712
+                )
+            )
+            .scalars()
+            .first()
+        )
+        platform_privileged = user_obj.is_superuser or any(
+            str(p).startswith("module_platform:") for p in user_info.get("permissions", [])
+        )
+        # 自查豁免仅限缺省解析（selected_tenant_id is None）：客户端显式 X-Tenant-Id
+        # 选中冻结租户时，无论是否平台权限账号一律拦截清退（H-02 语义不变）
+        if (
+            (not enterprise or enterprise.status != 1)
+            and not allow_frozen_platform
+            and not (allow_frozen_self_info and selected_tenant_id is None and platform_privileged)
+        ):
+            await _purge_session(redis, session_id)
+            raise CustomException(msg="企业租户已被冻结", code=RET.UNAUTHORIZED.code)
+
     user = CoreUserSchema.model_validate(user_obj)
+    user.tenant_id = tenant_id
+
+    # 认证末尾注入请求级租户上下文（会话快照含代管/只读标记时透传，平台二期 P-PC-03 预留）
+    TenantRequestContext.set(
+        TenantRequestContext(
+            tenant_id=tenant_id,
+            member_id=member_id,
+            is_impersonated=bool(user_info.get("is_impersonated", False)),
+            impersonator_id=user_info.get("impersonator_id"),
+            read_only=bool(user_info.get("read_only", False)),
+        )
+    )
+
     return AuthSchema(
         user=user,
         permissions=user_info.get("permissions", []),

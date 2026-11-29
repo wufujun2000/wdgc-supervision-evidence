@@ -4,6 +4,7 @@ from typing import Any
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.enums import RET
 from app.config.setting import settings
 from app.core.base_schema import AuthSchema, BatchSetAvailable, PageResultSchema
 from app.core.exceptions import CustomException
@@ -113,6 +114,71 @@ class UserService:
         await self._set_user_positions(user_ids=[new_user.id], position_ids=data.position_ids or [])
         return await self.detail(id=new_user.id)
 
+    async def _reject_if_current_owner(self, user_ids: list[int]) -> None:
+        """先按成员 ID 顺序锁成员，再以系统级裸 SQL 当前读拒绝现任 Owner。"""
+        if not user_ids:
+            return
+        from sqlalchemy import bindparam, text
+
+        ids = sorted(set(user_ids))
+        expanding_ids = bindparam("ids", expanding=True)
+        member_ids = (
+            (
+                await self.db.execute(
+                    text("SELECT id FROM biz_tenant_member WHERE user_id IN :ids ORDER BY id").bindparams(expanding_ids),
+                    {"ids": ids},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not member_ids:
+            # 无成员时不存在现任 Owner；写后 NOT EXISTS 守卫覆盖预检后新建首成员/Owner 的竞态。
+            return
+        for member_id in member_ids:
+            await self.db.execute(text("UPDATE biz_tenant_member SET status = status WHERE id = :id"), {"id": member_id})
+
+        suffix = " FOR UPDATE" if self.db.get_bind().dialect.name in {"mysql", "postgresql"} else ""
+        rows = await self.db.execute(
+            text(
+                "SELECT o.tenant_id FROM sys_user u"
+                " JOIN biz_tenant_member m ON m.user_id = u.id"
+                " JOIN biz_tenant_owner o ON o.member_id = m.id"
+                " WHERE u.id IN :ids AND o.is_deleted = FALSE ORDER BY o.tenant_id"
+                f"{suffix}"
+            ).bindparams(bindparam("ids", expanding=True)),
+            {"ids": ids},
+        )
+        if rows.first():
+            raise CustomException(msg="账号是当前企业拥有者，须先移交所有权后再停用/删除", code=RET.FORBIDDEN.code)
+
+    async def _assert_no_owner_after_write(self, user_ids: list[int]) -> None:
+        """写入后以当前读复核 NOT EXISTS；首成员/Owner 在预检后提交也必须整体回滚。"""
+        if not user_ids:
+            return
+        from sqlalchemy import bindparam, text
+
+        ids = sorted(set(user_ids))
+        suffix = " FOR UPDATE" if self.db.get_bind().dialect.name in {"mysql", "postgresql"} else ""
+        allowed_ids = (
+            (
+                await self.db.execute(
+                    text(
+                        "SELECT u.id FROM sys_user u WHERE u.id IN :ids"
+                        " AND NOT EXISTS ("
+                        "SELECT 1 FROM biz_tenant_member m JOIN biz_tenant_owner o ON o.member_id = m.id"
+                        " WHERE m.user_id = u.id AND o.is_deleted = FALSE"
+                        f" ) ORDER BY u.id{suffix}"
+                    ).bindparams(bindparam("ids", expanding=True)),
+                    {"ids": ids},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(allowed_ids) != len(ids):
+            raise CustomException(msg="账号已成为企业拥有者，须先移交所有权后再停用/删除", code=RET.FORBIDDEN.code)
+
     async def update(self, id: int, data: UserUpdateSchema) -> UserOutSchema:
         if data.username:
             if exist_user := await UserCRUD(self.auth, self.db).get(username=data.username):
@@ -136,7 +202,11 @@ class UserService:
                 raise CustomException(msg="部门已被禁用")
 
         update_data = data.model_dump(exclude_unset=True, exclude_none=True, exclude={"role_ids", "position_ids"})
+        if data.status == 1:
+            await self._reject_if_current_owner([id])
         await UserCRUD(self.auth, self.db).update(id=id, data=update_data)
+        if data.status == 1:
+            await self._assert_no_owner_after_write([id])
         await self._set_user_roles(user_ids=[id], role_ids=data.role_ids or [])
         await self._set_user_positions(user_ids=[id], position_ids=data.position_ids or [])
 
@@ -165,7 +235,9 @@ class UserService:
         # 先解除角色/岗位关联，再删除用户
         await UserCRUD(self.auth, self.db).set_user_roles(user_objs=users, role_objs=[])
         await UserCRUD(self.auth, self.db).set_user_positions(user_objs=users, position_objs=[])
+        await self._reject_if_current_owner(ids)
         await UserCRUD(self.auth, self.db).delete(ids=ids)
+        await self._assert_no_owner_after_write(ids)
 
     async def _load_users(self, user_ids: list[int], preload: list[str]) -> Sequence[UserModel]:
         """加载用户并校验存在性。"""
@@ -212,12 +284,14 @@ class UserService:
             # 轻量模式：只刷新菜单/权限，不加载用户嵌套数据
             menus_raw = await self._load_menus()
             menu_tree = [MenuTreeOutSchema(**item) for item in traversal_to_tree([menu.model_dump(mode="json") for menu in menus_raw])]
-            return CurrentUserOutSchema(menus=menu_tree)
+            return CurrentUserOutSchema(menus=menu_tree, tenant_id=self.auth.user.tenant_id)
 
         user = await UserCRUD(self.auth, self.db).get(id=user_id, preload=_USER_CURRENT_PRELOAD)
         if user is None:
             raise CustomException(msg="该数据不存在")
         user_dict = CurrentUserOutSchema.model_validate(user)
+        # UserModel 无 tenant_id 列：租户归属来自认证上下文（经绑定解析），须显式透传
+        user_dict.tenant_id = self.auth.user.tenant_id
         if user.dept:
             user_dict.dept_name = user.dept.name
         user_dict.is_superuser = user.is_superuser
@@ -270,7 +344,11 @@ class UserService:
         for user in users:
             if user.is_superuser:
                 raise CustomException(msg="超级管理员状态不能修改")
+        if data.status == 1:
+            await self._reject_if_current_owner(data.ids)
         await UserCRUD(self.auth, self.db).set(ids=data.ids, status=data.status)
+        if data.status == 1:
+            await self._assert_no_owner_after_write(data.ids)
 
     async def change_password(self, data: UserChangePasswordSchema) -> UserOutSchema:
         user_id = self.auth.user.id
@@ -448,7 +526,15 @@ class UserService:
                     return 0, f"第{row_num}行: 超级管理员不允许修改"
                 if update_support:
                     user_update_data = UserUpdateSchema(**user_data)
-                    await UserCRUD(self.auth, self.db).update(id=exists_user.id, data=user_update_data)
+                    if user_data["status"] == 1:
+                        # C2：导入停用与 update/set_available 同守卫，禁止产生「账号已停用的在任 Owner」；
+                        # 行级 SAVEPOINT 保证写后复核失败时本行更新回滚，不随整批提交
+                        await self._reject_if_current_owner([exists_user.id])
+                        async with self.db.begin_nested():
+                            await UserCRUD(self.auth, self.db).update(id=exists_user.id, data=user_update_data)
+                            await self._assert_no_owner_after_write([exists_user.id])
+                    else:
+                        await UserCRUD(self.auth, self.db).update(id=exists_user.id, data=user_update_data)
                     return 1, None
                 else:
                     return 0, f"第{row_num}行: 用户 {user_data['username']} 已存在"
