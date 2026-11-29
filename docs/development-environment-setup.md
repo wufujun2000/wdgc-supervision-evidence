@@ -98,7 +98,7 @@ uv sync
 在用户明确许可 Docker 操作后，本机 Linux 才可执行：
 
 ```bash
-docker compose -f deploy/dev/docker-compose.yml --profile with-nginx up -d nginx
+docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml --profile with-nginx up -d nginx
 ```
 
 当前仅完成静态配置与 YAML 校验，未启动 Docker，也未实测 Nginx、HMR 或 WebSocket。
@@ -172,7 +172,7 @@ git -C vendor/RuoYi-FastAPI checkout 7f7c66d373b6b344899961a42249ff51285cd865
 获得用户当次明确许可后，在仓库根目录执行：
 
 ```bash
-docker compose -f deploy/dev/docker-compose.yml up -d --wait mysql redis
+docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml up -d --wait mysql redis
 ```
 
 ### 5.3 初始化后端环境
@@ -187,7 +187,7 @@ uv sync --extra mysql
 ### 5.4 环境自检
 
 ```bash
-docker compose -f deploy/dev/docker-compose.yml ps
+docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml ps
 uv run --no-sync python --version
 uv run --no-sync python -c "import fastapi, sqlalchemy, redis; print('backend deps ok')"
 ```

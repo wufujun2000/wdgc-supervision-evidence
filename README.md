@@ -148,7 +148,7 @@ pnpm build:mp-weixin
 
 后端本地配置为 `src/backend/env/.env.dev`，该文件及真实密钥被 Git 忽略；前端公共 `.env` 与开发配置可复现提交。Web 直接开发地址为 `http://127.0.0.1:5173/platform/`，后端端口为 `8001`。移动端仓库不保存真实微信 appid，其 `.env.production` 仅含项目域名占位符，部署前必须用被忽略的 `.env.production.local` 配置本项目 API/WSS 地址。上游 MIT 许可已原样保留到 `src/backend/LICENSE`；初始化种子中的 Logo、Favicon、登录背景和头像均使用本后端的 `/api/v1/static/image/` 相对路径，不依赖上游演示服务。
 
-需要真实 MySQL/Redis 联调时，先在具备 Docker 的环境执行 `docker compose -f deploy/dev/docker-compose.yml up -d mysql redis`，再按 `src/backend/README.md` 启动后端；不要在服务未就绪时把上游 SQLite 测试结果当作 MySQL 验收。MySQL `3307` 与 Redis `6380` 只绑定 `127.0.0.1`，Compose 顶层项目名为 `wdgc-supervision-evidence`，其默认网络与其他目录隔离。可选 Nginx 使用 `--profile with-nginx`，**仅用于本机 Linux 联调**：容器采用 `network_mode: host`，直接监听 `127.0.0.1:8080`，API、平台和租户上游分别指向回环地址 `8001`、`5173`、`5174`，后端仍只监听回环地址，不开放宿主防火墙。`/api/` 保留完整 URI，API 与平台代理已配置 HTTP 1.1、WebSocket Upgrade 及转发头，用于 AI WebSocket 和 Vite HMR。该 host 网络模式不是生产配置；本次已在用户明确授权后完成 Nginx 页面、API 与管理员登录实测。
+需要真实 MySQL/Redis 联调时，先在具备 Docker 的环境执行 `docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml up -d mysql redis`，再按 `src/backend/README.md` 启动后端；不要在服务未就绪时把上游 SQLite 测试结果当作 MySQL 验收。MySQL `3307` 与 Redis `6380` 只绑定 `127.0.0.1`，Compose 顶层项目名为 `wdgc-supervision-evidence`，其默认网络与其他目录隔离。可选 Nginx 使用 `--profile with-nginx`，**仅用于本机 Linux 联调**：容器采用 `network_mode: host`，直接监听 `127.0.0.1:8080`，API、平台和租户上游分别指向回环地址 `8001`、`5173`、`5174`，后端仍只监听回环地址，不开放宿主防火墙。`/api/` 保留完整 URI，API 与平台代理已配置 HTTP 1.1、WebSocket Upgrade 及转发头，用于 AI WebSocket 和 Vite HMR。该 host 网络模式不是生产配置；本次已在用户明确授权后完成 Nginx 页面、API 与管理员登录实测。
 
 ### 4.3 本次工程检查记录
 

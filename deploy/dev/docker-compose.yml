@@ -7,9 +7,9 @@ services:
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: wdgc_root_dev
-      MYSQL_DATABASE: wdgc_supervision
+      MYSQL_DATABASE: wdgc_supervision_test
       MYSQL_USER: wdgc_app
-      MYSQL_PASSWORD: wdgc_app_dev
+      MYSQL_PASSWORD: "${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in src/backend/env/.env.dev}"
       TZ: Asia/Shanghai
     ports:
       - "127.0.0.1:3307:3306"
