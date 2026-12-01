@@ -9,7 +9,7 @@
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Computed, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import TenantModelMixin, UserMixin
@@ -24,6 +24,9 @@ class BizTenantMemberModel(TenantModelMixin, UserMixin):
     __tablename__: str = "biz_tenant_member"
     __table_args__ = (
         UniqueConstraint("tenant_id", "user_id", name="uq_biz_tenant_member_tenant_user"),
+        # DEC-002 在职单企业唯一的数据库兜底：status=0 且未删除时 guard=user_id，
+        # 唯一约束保证同一账号全平台至多一条有效成员记录；停用/删除后 guard 为 NULL 释放槽位。
+        UniqueConstraint("active_user_guard", name="uq_biz_tenant_member_active_user_guard"),
         {"comment": "租户成员表"},
     )
 
@@ -32,6 +35,12 @@ class BizTenantMemberModel(TenantModelMixin, UserMixin):
     )
     emp_no: Mapped[str | None] = mapped_column(String(32), default=None, nullable=True, comment="企业内工号")
     status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="成员状态(0:正常 1:停用)")
+    active_user_guard: Mapped[int | None] = mapped_column(
+        Integer,
+        Computed("CASE WHEN status = 0 AND is_deleted = FALSE THEN user_id ELSE NULL END"),
+        nullable=True,
+        comment="在职单企业唯一守卫(生成列，禁止手写)",
+    )
 
     user: Mapped["UserModel"] = relationship(foreign_keys=[user_id])
 

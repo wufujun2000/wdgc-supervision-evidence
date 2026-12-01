@@ -8,18 +8,13 @@ from app.core.exceptions import CustomException
 from app.modules.system.auth import wx_mini_service as wx
 
 
-def test_credentials_and_username(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wx.settings, "WX_MINI_APP_ID", "id")
     monkeypatch.setattr(wx.settings, "WX_MINI_APP_SECRET", "sec")
     assert wx._require_mini_credentials() == ("id", "sec")
     monkeypatch.setattr(wx.settings, "WX_MINI_APP_SECRET", "")
     with pytest.raises(CustomException, match="未配置"):
         wx._require_mini_credentials()
-    name = wx._username_for_wx_mini("OPENID_12345678901234567890")
-    assert name.startswith("wxmini_")
-    assert wx.extract_openid_from_username(name) == name[7:]
-    assert wx.extract_openid_from_username("other") is None
-    assert wx.extract_openid_from_username("") is None
 
 
 def test_check_wx_error() -> None:

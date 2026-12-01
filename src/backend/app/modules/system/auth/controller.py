@@ -20,6 +20,7 @@ from .schema import (
     LoginOutSchema,
     SliderCompleteOutSchema,
     SliderCompleteSchema,
+    WxBindSchema,
     WxLoginSchema,
     WxPhoneLoginSchema,
     WxQrCodeOutSchema,
@@ -29,7 +30,7 @@ from .service import (
     CaptchaService,
     LoginService,
 )
-from .wx_mini_service import get_qrcode, wx_mini_login, wx_mini_phone_login
+from .wx_mini_service import bind_wx_openid, get_qrcode, wx_mini_login, wx_mini_phone_login
 
 AuthRouter = APIRouter(route_class=OperationLogRoute, prefix="/auth", tags=["认证授权"])
 
@@ -140,16 +141,33 @@ async def wx_mini_login_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     body: Annotated[WxLoginSchema, Body(description="微信小程序登录参数")],
 ) -> JSONResponse:
-    """微信小程序登录：前端 uni.login 的 code 换取 openid 后签发 JWT。"""
+    """微信小程序登录：openid 已绑定账号方可登录（严禁自动建号，高权禁止接管）。"""
     result: LoginOutSchema = await wx_mini_login(
         request=request,
         redis=redis,
         db=db,
         code=body.code,
-        nickname=body.nickname,
-        avatar=body.avatar,
     )
     return SuccessResponse(data=result, msg="登录成功")
+
+
+@AuthRouter.post("/wx-bind", summary="绑定微信openid", response_model=ResponseSchema[None])
+async def wx_bind_controller(
+    request: Request,
+    redis: Annotated[Redis, Depends(redis_getter)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    body: Annotated[WxBindSchema, Body(description="微信绑定参数（账号密码复核）")],
+) -> JSONResponse:
+    """账号密码复核后绑定 openid（评审 T-03）：高权账号禁止绑定；冲突 fail closed。"""
+    await bind_wx_openid(
+        request=request,
+        redis=redis,
+        db=db,
+        code=body.code,
+        username=body.username,
+        password=body.password,
+    )
+    return SuccessResponse(msg="微信绑定成功")
 
 
 @AuthRouter.post("/wx-phone-login", summary="微信小程序手机号登录", response_model=ResponseSchema[LoginOutSchema])

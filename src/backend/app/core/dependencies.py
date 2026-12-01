@@ -66,6 +66,7 @@ async def get_current_user(
         selected_tenant_id=x_tenant_id,
         allow_frozen_platform=allow_frozen_platform,
         allow_frozen_self_info=allow_frozen_self_info,
+        request_path=path,
     )
 
 
@@ -123,6 +124,7 @@ async def _authenticate(
     selected_tenant_id: int | None = None,
     allow_frozen_platform: bool = False,
     allow_frozen_self_info: bool = False,
+    request_path: str = "",
 ) -> AuthSchema:
     """核心认证逻辑（HTTP 与 WebSocket 共享）"""
     # 每次认证先清空租户上下文：TestClient 复用线程/后台任务防串号
@@ -155,38 +157,47 @@ async def _authenticate(
     if not user_info.get("session_id"):
         raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
 
-    # 滑动过期续期：以 USER_SESSION 为存活判据与续期主体，且受绝对上限约束
+    # 滑动过期续期：以 USER_SESSION 为存活判据与续期主体，且受绝对上限约束；
+    # 续期窗口/绝对上限取会话签发时固化的按端配置（评审 T-04），存量会话回退全局配置
     if settings.TOKEN_SLIDING_EXPIRE:
         crud = RedisCURD(redis)
+        refresh_ttl = int(user_info.get("refresh_ttl") or settings.REFRESH_TOKEN_EXPIRE_SECONDS)
+        max_lifetime = int(user_info.get("max_lifetime") or settings.SESSION_MAX_LIFETIME_SECONDS)
+        # 绝对上限每次请求都校验：滑动续期只能延长空闲窗口，绝不能延长总存活时间
+        created_at = user_info.get("created_at")
+        expired = False
+        if created_at:
+            try:
+                age = (datetime.now(UTC) - datetime.fromisoformat(str(created_at))).total_seconds()
+            except ValueError:
+                expired = True
+            else:
+                expired = age >= max_lifetime
+        else:
+            # 存量会话无 created_at：补写当前时间作为兜底起点，不误杀在线用户
+            user_info["created_at"] = datetime.now(UTC).isoformat()
+            await crud.set(
+                key=session_key,
+                value=json.dumps(user_info, ensure_ascii=False, default=str),
+                expire=refresh_ttl,
+            )
+        if expired:
+            await crud.delete(
+                session_key,
+                f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}",
+                f"{RedisInitKeyConfig.REFRESH_TOKEN.key}:{session_id}",
+            )
+            raise CustomException(msg="会话超过最大存活时长，请重新登录", code=RET.UNAUTHORIZED.code)
         session_ttl = await crud.ttl(key=session_key)
         if session_ttl == -1:
             # 历史数据无 TTL：补设兜底过期，防止永不过期的会话
-            await crud.expire(key=session_key, expire=settings.REFRESH_TOKEN_EXPIRE_SECONDS)
-        elif session_ttl > 0 and session_ttl < settings.REFRESH_TOKEN_EXPIRE_SECONDS // 2:
-            created_at = user_info.get("created_at")
-            expired = False
-            if created_at:
-                try:
-                    age = (datetime.now(UTC) - datetime.fromisoformat(str(created_at))).total_seconds()
-                    expired = age >= settings.SESSION_MAX_LIFETIME_SECONDS
-                except ValueError:
-                    expired = True
-            else:
-                # 存量会话无 created_at：补写当前时间作为兜底起点，不误杀在线用户
-                user_info["created_at"] = datetime.now(UTC).isoformat()
-                await crud.set(
-                    key=session_key,
-                    value=json.dumps(user_info, ensure_ascii=False, default=str),
-                    expire=settings.REFRESH_TOKEN_EXPIRE_SECONDS,
-                )
-            if expired:
-                await crud.delete(session_key)
-                raise CustomException(msg="会话超过最大存活时长，请重新登录", code=RET.UNAUTHORIZED.code)
+            await crud.expire(key=session_key, expire=refresh_ttl)
+        elif 0 < session_ttl < refresh_ttl // 2:
             # 续期必须落在存活判据（USER_SESSION）上，否则续期无效、判据形同虚设
-            await crud.expire(key=session_key, expire=settings.REFRESH_TOKEN_EXPIRE_SECONDS)
+            await crud.expire(key=session_key, expire=refresh_ttl)
             await crud.expire(
                 key=f"{RedisInitKeyConfig.REFRESH_TOKEN.key}:{session_id}",
-                expire=settings.REFRESH_TOKEN_EXPIRE_SECONDS,
+                expire=refresh_ttl,
             )
 
     username = user_info.get("user_name")
@@ -221,6 +232,24 @@ async def _authenticate(
     if user_obj.status != 0:
         await _purge_session(redis, session_id)
         raise CustomException(msg="用户已被停用", code=RET.UNAUTHORIZED.code)
+
+    # 首次登录/受控重置后强制改密（评审 T-03/T-04）：改密、登出、自查与刷新外的请求一律 403。
+    # request_path 为空（WebSocket 等内部调用）不拦截；改密接口本身必须可达，否则死锁。
+    if user_obj.pwd_must_change and request_path:
+        from app.common import error_codes
+
+        allowed_suffixes = (
+            "/system/user/password/change",
+            "/system/auth/logout",
+            "/system/auth/token/refresh",
+            "/system/user/current/info",
+        )
+        if not request_path.endswith(allowed_suffixes):
+            raise CustomException(
+                msg="首次登录或密码已被重置，请先修改密码后再操作",
+                code=RET.FORBIDDEN.code,
+                error_code=error_codes.PASSWORD_MUST_CHANGE,
+            )
 
     # ADR-001：经有效租户成员（status=0）解析 tenant_id + member_id；X-Tenant-Id 仅作选择
     from app.modules.platform.enterprise.model import EnterpriseModel  # 延迟导入：core 导入期不依赖业务层

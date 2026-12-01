@@ -23,11 +23,16 @@ from app.modules.platform.enterprise.crud import EnterpriseCRUD
 from app.modules.platform.member.crud import AuditCRUD, MemberCRUD, MemberIsolatedCRUD
 from app.modules.platform.member.schema import MemberOutSchema, OwnerTransferOutSchema
 from app.modules.platform.member.service import (
+    disable_member_core,
+    ensure_single_active_membership,
     execute_owner_transfer,
+    flush_or_conflict,
     for_update_suffix,
     get_current_owner_row,
     lock_member_for_update,
+    lock_user_row,
     purge_user_sessions,
+    write_identity_audit,
 )
 from app.modules.system.user.model import UserModel
 from app.modules.tenant.member.model import BizTenantAdminModel, BizTenantAdminPermissionModel, BizTenantMemberModel
@@ -75,15 +80,17 @@ class TenantMemberService:
 
     # ── 成员管理 ────────────────────────────────────────────────
     async def create_member(self, data: MemberCreateSchema) -> MemberOutSchema:
+        """新增/绑定成员（DEC-002 入口③）：绑定已有账号须过在职单企业唯一校验。"""
         await require_permission(self.db, "tenant_member_manage")
         tenant_id = self._tenant_id()
         user_id = data.user_id
         username: str | None = None
         name: str | None = None
+        initial_password: str | None = None
         if data.account:
             from app.modules.platform.member.service import create_login_account
 
-            new_user, _ = await create_login_account(self.auth, self.db, data.account)
+            new_user, initial_password = await create_login_account(self.auth, self.db, data.account)
             user_id = new_user.id
             username, name = new_user.username, new_user.name
         else:
@@ -96,14 +103,18 @@ class TenantMemberService:
             if user.is_superuser:
                 raise CustomException(msg="超级管理员账号禁止加入租户成员", code=RET.FORBIDDEN.code)
             username, name = user.username, user.name
+            # 锁序：账号行锁＋锁后复查在职单企业唯一（并发绑定仅一成，数据库生成列兜底）
+            await ensure_single_active_membership(self.db, user_id)
 
         if await MemberCRUD(self.auth, self.db).get(tenant_id=tenant_id, user_id=user_id):
             raise CustomException(msg="该账号已是本租户成员", code=RET.CONFLICT.code)
         member = await MemberIsolatedCRUD(self.auth, self.db).create(
             data={"user_id": user_id, "emp_no": data.emp_no, "status": 0}
         )
+        await flush_or_conflict(self.db)
         out = await self._out(member)
         out.username, out.name = username, name
+        out.initial_password = initial_password
         await self.db.commit()
         return out
 
@@ -112,23 +123,87 @@ class TenantMemberService:
         return [await self._out(member) for member in members]
 
     async def disable_member(self, member_id: int, redis: Redis) -> None:
-        from sqlalchemy import text
-
+        """停用成员（评审 T-02）：同事务撤销 Admin/权限、卸任全部在任任命（留快照），再清会话。"""
         await require_permission(self.db, "tenant_member_manage")
         tenant_id = self._tenant_id()
         member = await lock_member_for_update(self.db, member_id, tenant_id)
         if not member:
             raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
-        owner = await get_current_owner_row(self.db, tenant_id, for_update=True)
-        if owner and owner["member_id"] == member_id:
-            raise CustomException(msg="企业拥有者须先移交所有权，禁止直接停用", code=RET.FORBIDDEN.code)
-        target_user_id = member["user_id"]
-        await self.db.execute(
-            text("UPDATE biz_tenant_member SET status = 1 WHERE id = :id AND tenant_id = :tenant_id AND status = 0"),
-            {"id": member_id, "tenant_id": tenant_id},
+        target_user_id, changed = await disable_member_core(
+            self.db,
+            member=member,
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            reason=None,
         )
         await self.db.commit()
-        await purge_user_sessions(redis, {target_user_id})
+        if changed:
+            await purge_user_sessions(redis, {target_user_id})
+
+    async def reinstate_member(self, member_id: int, reason: str | None, redis: Redis) -> MemberOutSchema:
+        """离职回原企业复职（DEC-002 入口④）：重新启用原停用成员记录，仅恢复普通成员身份。
+
+        必过在职单企业校验（409）；绝不恢复 Owner/Admin/权限/历史项目任命；
+        幂等：成员已有效时直接返回现状；写入身份审计。
+        """
+        await require_permission(self.db, "tenant_member_manage")
+        tenant_id = self._tenant_id()
+        peek = await MemberIsolatedCRUD(self.auth, self.db).get_or_404(id=member_id, msg="成员不存在")
+        # 锁序：账号行锁 → 成员行锁（全局锁序）
+        await lock_user_row(self.db, peek.user_id)
+        member = await lock_member_for_update(self.db, member_id, tenant_id)
+        if not member:
+            raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
+        if member["user_superuser"]:
+            raise CustomException(msg="超级管理员账号禁止加入租户成员", code=RET.FORBIDDEN.code)
+        if member["user_deleted"] or member["user_status"] != 0:
+            raise CustomException(msg="绑定账号已停用，不能复职", code=RET.FORBIDDEN.code)
+        changed = False
+        if member["status"] != 0:
+            from sqlalchemy import text
+
+            conflict = (
+                await self.db.execute(
+                    text(
+                        "SELECT m.id FROM biz_tenant_member m"
+                        " WHERE m.user_id = :uid AND m.status = 0 AND m.is_deleted = FALSE AND m.id != :mid"
+                        f" LIMIT 1{for_update_suffix(self.db)}"
+                    ),
+                    {"uid": member["user_id"], "mid": member_id},
+                )
+            ).mappings().first()
+            if conflict:
+                from app.common import error_codes
+                from app.modules.platform.member.service import SINGLE_ACTIVE_CONFLICT_MSG
+
+                raise CustomException(
+                    msg=SINGLE_ACTIVE_CONFLICT_MSG,
+                    code=RET.CONFLICT.code,
+                    error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
+                )
+            await self.db.execute(
+                text("UPDATE biz_tenant_member SET status = 0 WHERE id = :id AND tenant_id = :tid AND status = 1"),
+                {"id": member_id, "tid": tenant_id},
+            )
+            changed = True
+        if changed:
+            await write_identity_audit(
+                self.db,
+                event_type="member_reinstate",
+                source="tenant",
+                operator_user_id=self.auth.user.id,
+                tenant_id=tenant_id,
+                member_id=member_id,
+                user_id=member["user_id"],
+                reason=reason,
+            )
+        row = await MemberIsolatedCRUD(self.auth, self.db).get_or_404(id=member_id, msg="成员不存在")
+        if changed:
+            # 裸 SQL 已把 status 置 0；identity map 里的对象仍是旧状态，必须回读刷新后再出响应
+            await self.db.refresh(row)
+        out = await self._out(row)
+        await self.db.commit()
+        return out
 
     # ── 企业管理员及权限管理 ─────────────────────────────────────
     async def _grant_admin(self, member: BizTenantMemberModel, permissions: list[str]) -> None:

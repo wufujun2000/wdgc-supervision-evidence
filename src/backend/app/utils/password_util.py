@@ -15,10 +15,15 @@ _PBKDF2_ITERATIONS = 600_000
 _PBKDF2_SALT_LEN = 16
 _PBKDF2_PREFIX = f"${_PBKDF2_LABEL}$"
 
+# 联审允许的哈希算法（评审 T-04 定调）：PBKDF2-HMAC-SHA256（≥600,000 次）、bcrypt、Argon2id。
+# 存量哈希带算法标识校验；bcrypt/argon2 依赖为可选安装，缺失时对应哈希校验 fail closed。
+_BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
+_ARGON2_PREFIXES = ("$argon2id$", "$argon2i$", "$argon2d$")
+
 _STRONG_PWD_CHARS = string.ascii_letters + string.digits + "!@#$%^&*"
 
-# 口令字符类别：字母 / 数字 / 符号，用于复杂度校验（至少覆盖两类）
-_PASSWORD_CLASSES = (re.compile(r"[A-Za-z]"), re.compile(r"\d"), re.compile(r"[^A-Za-z0-9]"))
+# 口令字符类别：大写 / 小写 / 数字，统一复杂度口径（三类必须同时满足，符号可选）
+_PASSWORD_CLASSES = (re.compile(r"[A-Z]"), re.compile(r"[a-z]"), re.compile(r"\d"))
 
 
 class PwdUtil:
@@ -40,12 +45,39 @@ class PwdUtil:
 
     @staticmethod
     def verify_password(plain_password: str, password_hash: str) -> bool:
-        """校验口令。
+        """校验口令（按算法标识分发，兼容联审允许的算法清单）。
 
-        - 使用常量时间比较，避免通过响应耗时逐字节猜测派生密钥；
-        - 仅捕获格式类异常，并把异常信息落到日志（静默 False 会掩盖
-          哈希格式损坏/算法不匹配，导致用户永远无法登录而无人知晓）。
+        - ``$pbkdf2-sha256$``：内置实现，常量时间比较；
+        - ``$2a$/$2b$/$2y$``（bcrypt）与 ``$argon2*$``（Argon2id 等）：可选依赖
+          （``bcrypt`` / ``argon2-cffi``）存在时校验，缺失时 fail closed 并留日志；
+        - 未知标识/格式损坏：记录日志并返回 False（绝不静默放行）。
         """
+        if password_hash.startswith(_BCRYPT_PREFIXES):
+            try:
+                import bcrypt
+            except ImportError:
+                logger.error("bcrypt 口令哈希缺少可选依赖 bcrypt，校验拒绝（请安装或重置密码）")
+                return False
+            try:
+                return bool(bcrypt.checkpw(plain_password.encode(), password_hash.encode()))
+            except ValueError as e:
+                logger.error(f"bcrypt 口令哈希格式非法，无法校验: {e}")
+                return False
+        if password_hash.startswith(_ARGON2_PREFIXES):
+            try:
+                from argon2 import PasswordHasher
+                from argon2.exceptions import Argon2Error, InvalidHashError
+            except ImportError:
+                logger.error("Argon2 口令哈希缺少可选依赖 argon2-cffi，校验拒绝（请安装或重置密码）")
+                return False
+            try:
+                return bool(PasswordHasher().verify(password_hash, plain_password))
+            except InvalidHashError as e:
+                logger.error(f"Argon2 口令哈希格式非法，无法校验: {e}")
+                return False
+            except Argon2Error as e:
+                logger.error(f"Argon2 口令校验失败: {e}")
+                return False
         try:
             _, label, iters_str, salt_b64, hash_b64 = password_hash.split("$")
             if label != _PBKDF2_LABEL:
@@ -62,6 +94,21 @@ class PwdUtil:
             return False
 
     @staticmethod
+    def needs_rehash(password_hash: str) -> bool:
+        """渐进迁移判定：PBKDF2 迭代次数低于当前策略时，登录成功后按当前策略再哈希。
+
+        bcrypt/Argon2id 属联审认可的终态算法，不强制迁移；未知格式不重哈希
+        （校验本身已 fail closed）。
+        """
+        if not password_hash.startswith(_PBKDF2_PREFIX):
+            return False
+        try:
+            _, _, iters_str, _, _ = password_hash.split("$")
+            return int(iters_str) < _PBKDF2_ITERATIONS
+        except (ValueError, TypeError):
+            return False
+
+    @staticmethod
     async def averify_password(plain_password: str, password_hash: str) -> bool:
         """verify_password 的异步版本：在线程池中执行派生。
 
@@ -72,18 +119,17 @@ class PwdUtil:
 
     @staticmethod
     def check_password_strength(password: str) -> str | None:
-        """口令复杂度：字母、数字、符号至少覆盖两类。
+        """口令复杂度（PRD 7.2 / 评审 T-04 统一口径）：必须同时包含大写字母、小写字母与数字。
 
-        纯字母或纯数字的口令（``123456``、``abcdef``）会被字典与撞库首轮直接命中，
-        必须在写库前挡掉；这里不校验长度——区间是接口字段约束，两处各说一套
-        只会互相矛盾。
+        弱口令（``123456``、``abcdef``、``Abcdefgh``）会被字典与撞库首轮直接命中，
+        必须在写库前挡掉；长度区间由 settings.PASSWORD_MIN/MAX_LENGTH 在接口字段约束，
+        两处各说一套只会互相矛盾。
 
         返回:
         - str | None: 不满足时返回可直接展示给用户的提示语，满足时返回 ``None``。
         """
-        classes = sum(1 for pattern in _PASSWORD_CLASSES if pattern.search(password))
-        if classes < 2:
-            return "密码需包含字母、数字、符号中的至少两类"
+        if any(not pattern.search(password) for pattern in _PASSWORD_CLASSES):
+            return "密码必须同时包含大写字母、小写字母和数字"
         return None
 
     @staticmethod

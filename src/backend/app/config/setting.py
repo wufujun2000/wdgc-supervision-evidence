@@ -67,13 +67,24 @@ class Settings(BaseSettings):
     # ================================================= #
     SECRET_KEY: str = "fastapiadmin-dev-secret-key-do-not-use-in-production"  # JWT密钥（必须通过环境变量 SECRET_KEY 设置，无默认值）
     ALGORITHM: str = "HS256"  # JWT算法
-    ACCESS_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 12  # access_token过期时间(秒)12 小时
-    REFRESH_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 12  # refresh_token过期时间(秒)12 小时
+    # 兜底 Token 配置（未识别端时使用；与 PC 端一致）。会话内会固化签发时的端配置。
+    ACCESS_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 2  # access_token 过期时间(秒) 2 小时
+    REFRESH_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 24 * 7  # refresh_token 滑动空闲窗口(秒) 7 天
     TOKEN_TYPE: str = "Bearer"  # token类型（RFC 6750 标准大小写）
     TOKEN_SLIDING_EXPIRE: bool = True  # 是否启用滑动过期(用户操作时自动续期)
-    SESSION_MAX_LIFETIME_SECONDS: int = 60 * 60 * 24 * 7  # 会话绝对存活上限(秒)，滑动续期不得超过该上限
+    SESSION_MAX_LIFETIME_SECONDS: int = 60 * 60 * 24 * 7  # 兜底会话绝对存活上限(秒)，滑动续期不得超过该上限
+    # 按端 Token 配置（PRD 7.2 / 评审 T-04）：refresh=滑动空闲窗口，max_lifetime=绝对最长会话
+    PC_ACCESS_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 2  # PC 端 access_token(秒)
+    PC_REFRESH_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 24 * 7  # PC 端 refresh 滑动空闲窗口(秒) 7 天
+    PC_SESSION_MAX_LIFETIME_SECONDS: int = 60 * 60 * 24 * 7  # PC 端会话绝对上限(秒) 7 天
+    MP_ACCESS_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 2  # 移动端 access_token(秒)
+    MP_REFRESH_TOKEN_EXPIRE_SECONDS: int = 60 * 60 * 24 * 14  # 移动端 refresh 滑动空闲窗口(秒) 14 天
+    MP_SESSION_MAX_LIFETIME_SECONDS: int = 60 * 60 * 24 * 30  # 移动端会话绝对上限(秒) 30 天
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 60  # 登录限流窗口(秒)
     LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 10  # 限流窗口内单 IP 最大登录尝试次数
+    # 账号级防暴破（登录/移交密码复核/微信绑定共用同一计数，评审 T-04）
+    PASSWORD_FAIL_LOCK_THRESHOLD: int = 5  # 连续密码错误次数上限
+    PASSWORD_FAIL_LOCK_SECONDS: int = 60 * 15  # 触发后锁定时长(秒) 15 分钟
 
     # ================================================= #
     #  ****************** 数据加密配置 ***************** #
@@ -134,11 +145,12 @@ class Settings(BaseSettings):
     SCHEDULER_ALLOW_CODE_EXEC: bool = False  # 是否允许定时任务执行用户提交的代码块(exec)。等同远程代码执行能力，默认关闭，仅在显式配置为 true 时启用
 
     # ================================================= #
-    # ******************* 口令策略配置 ****************** #
+    #  ******************* 口令策略配置 ****************** #
     # ================================================= #
-    PASSWORD_MIN_LENGTH: int = 6
-    PASSWORD_MAX_LENGTH: int = 128
-    PASSWORD_IMPORT_DEFAULT: str = "123456"
+    # PRD 7.2 / 评审 T-04 统一口径：8~32 位，必须同时包含大写字母、小写字母与数字（符号可选）
+    PASSWORD_MIN_LENGTH: int = 8
+    PASSWORD_MAX_LENGTH: int = 32
+    PASSWORD_IMPORT_DEFAULT: str = "Wdgc@123456"
 
     # ================================================= #
     # ***************** 第三方 OAuth 登录（可选）********* #

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import MappedBase, ModelMixin, UserMixin
@@ -63,12 +63,17 @@ class UserModel(ModelMixin, UserMixin):
     """
 
     __tablename__: str = "sys_user"
-    __table_args__: dict[str, str] = {"comment": "用户表"}
+    __table_args__: tuple = (
+        # T-03：规范化手机号全平台唯一（软删账号仍占用其手机号；释放须先清空该账号手机号）。
+        # NULL 不参与唯一冲突（MySQL/SQLite/PG 一致），未填手机号账号不受限。
+        UniqueConstraint("mobile", name="uq_sys_user_mobile"),
+        {"comment": "用户表"},
+    )
 
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="用户名/登录账号")
     password: Mapped[str] = mapped_column(String(255), nullable=False, comment="密码哈希")
     name: Mapped[str] = mapped_column(String(32), nullable=False, comment="昵称")
-    mobile: Mapped[str | None] = mapped_column(String(11), nullable=True, index=True, comment="手机号")
+    mobile: Mapped[str | None] = mapped_column(String(11), nullable=True, index=True, comment="手机号(全平台唯一)")
     email: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, comment="邮箱")
     gender: Mapped[str | None] = mapped_column(String(1), default="2", nullable=True, comment="性别(0:男 1:女 2:未知)")
     avatar: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="头像URL地址")
@@ -79,6 +84,13 @@ class UserModel(ModelMixin, UserMixin):
     wx_login: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="微信登录")
     qq_login: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="QQ登录")
     status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="状态(0:启动 1:停用)")
+    pwd_must_change: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=false(),
+        nullable=False,
+        comment="下次登录必须修改密码(初始密码/受控重置后置位)",
+    )
     description: Mapped[str | None] = mapped_column(Text, default=None, nullable=True, comment="备注")
 
     dept_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("sys_dept.id", ondelete="SET NULL", onupdate="CASCADE"), nullable=True, index=True, comment="部门ID")

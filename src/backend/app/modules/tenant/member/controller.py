@@ -13,7 +13,7 @@ from app.core.dependencies import db_getter, get_current_user, redis_getter
 from app.core.router_class import OperationLogRoute
 from app.modules.platform.member.schema import MemberOutSchema, OwnerAuditOutSchema, OwnerTransferOutSchema, OwnerTransferSchema
 
-from .schema import AdminGrantSchema, AdminPermissionUpdateSchema, MemberCreateSchema
+from .schema import AdminGrantSchema, AdminPermissionUpdateSchema, MemberCreateSchema, MemberReinstateSchema
 from .service import TenantMemberService
 
 TenantMemberRouter = APIRouter(route_class=OperationLogRoute, tags=["租户-成员与所有权"])
@@ -26,7 +26,11 @@ async def create_member_controller(
     data: MemberCreateSchema,
 ) -> JSONResponse:
     result = await TenantMemberService(auth, db).create_member(data)
-    return SuccessResponse(data=result, msg="新增租户成员成功")
+    response = SuccessResponse(data=result, msg="新增租户成员成功")
+    if result.initial_password:
+        # 一次性初始密码：响应禁止缓存（评审 T-04）
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @TenantMemberRouter.get("/members/list", summary="租户成员列表", response_model=ResponseSchema[list[MemberOutSchema]])
@@ -47,6 +51,18 @@ async def disable_member_controller(
 ) -> JSONResponse:
     await TenantMemberService(auth, db).disable_member(member_id, redis)
     return SuccessResponse(msg="停用租户成员成功")
+
+
+@TenantMemberRouter.post("/members/{member_id}/reinstate", summary="复职重新启用原成员", response_model=ResponseSchema[MemberOutSchema])
+async def reinstate_member_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
+    member_id: Annotated[int, Path(description="租户成员ID")],
+    data: MemberReinstateSchema | None = None,
+) -> JSONResponse:
+    result = await TenantMemberService(auth, db).reinstate_member(member_id, data.reason if data else None, redis)
+    return SuccessResponse(data=result, msg="复职成员成功")
 
 
 @TenantMemberRouter.post("/admins", summary="设置企业管理员", response_model=ResponseSchema[MemberOutSchema])
@@ -87,6 +103,10 @@ async def transfer_owner_controller(
     redis: Annotated[Redis, Depends(redis_getter)],
     data: OwnerTransferSchema,
 ) -> JSONResponse:
+    # 高危操作密码复核（与登录共用 5 错锁 15 分钟账号级计数，评审 T-04）
+    from app.modules.platform.member.service import verify_transfer_password
+
+    await verify_transfer_password(db, redis, operator_user_id=auth.user.id, password=data.password)
     result = await TenantMemberService(auth, db).transfer_owner(data.target_member_id, data.reason, redis)
     return SuccessResponse(data=result, msg="所有权移交成功")
 
