@@ -30,12 +30,14 @@
 docs/
 ├── README.md                         # 文档中心与逐文件索引
 ├── 00-source-materials/              # 原始研究材料，不作为现行法规原文
-├── 01-review-reports/                # 历史审查与复审记录
-├── 02-prd/                           # 当前及历史产品需求文档
-├── 03-architecture/                  # 总体架构与技术选型
+├── 01-review-reports/                # 代码/安全/架构独立审查与复审报告
+├── 02-prd/                           # 历史产品需求文档（现行 PRD 请看协同仓 product/prd/）
+├── 03-architecture/                  # 总体架构、ADR 与环境隔离规范
 ├── 04-baseline-data/                 # 机器可读数据、字典与校验报告
-├── 05-verification/                  # 业务校审和技术验证工作清单
-└── 06-collaboration/                 # 跨团队协作与交付规则
+├── 05-verification/                  # 业务校审与技术验证送审记录
+├── 06-collaboration/                 # 【2026-12-02 已冻结历史归档】见 06-collaboration/README.md
+├── 07-contracts/                     # B6 契约生成器生成物（禁止手改）
+└── 99-session-handoff/               # 非权威各角色会话交接指针（tech/ 与 expert/ 互不越界）
 ```
 
 ## 三、PRD 产品需求文档：`02-prd/`
@@ -63,7 +65,9 @@ docs/
 
 新增技术选型时，应先检查现有架构，不得绕开技术负责人另行决定数据库、前端、移动端或证据存储方案。涉及账号、租户授权、企业拥有者或项目任命时，必须先核对 ADR-001。
 
-## 五、团队协作：`06-collaboration/`
+## 五、历史协作归档：`06-collaboration/`【2026-12-02 已冻结只读】
+
+> **冻结说明**：自独立协同仓 `wdgc-supervision-evidence-collab` 建立后，本目录已于 **2026-12-02** 整体冻结为只读历史归档（详情与新入口分流见 [`06-collaboration/README.md`](./06-collaboration/README.md)）：严禁新增文件或继续更新 `work-orders-2026-11-19.md`；跨团队需求/看板请查协同仓，技术与专家各自跨会话续接请使用 [`99-session-handoff/`](./99-session-handoff/README.md)。
 
 | 文件 | 用途 |
 | :--- | :--- |
