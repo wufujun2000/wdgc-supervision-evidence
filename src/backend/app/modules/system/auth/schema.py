@@ -53,9 +53,10 @@ class WxLoginSchema(BaseModel):
 
 
 class WxPhoneLoginSchema(BaseModel):
-    """微信小程序手机号登录请求"""
+    """微信小程序手机号登录请求（一期选项 A：须同时提供 login_code 核验 openid 已完成账密绑定）。"""
 
     code: str = Field(..., min_length=1, description="getPhoneNumber 回调返回的动态令牌 code")
+    login_code: str = Field(..., min_length=1, description="uni.login 返回的临时登录凭证 code（一期须核验当前微信 openid 已完成账密绑定）")
 
 
 class WxBindSchema(BaseModel):

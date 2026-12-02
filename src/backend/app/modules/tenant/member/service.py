@@ -32,6 +32,7 @@ from app.modules.platform.member.service import (
     lock_member_for_update,
     lock_user_row,
     purge_user_sessions,
+    revoke_member_current_grants,
     write_identity_audit,
 )
 from app.modules.system.user.model import UserModel
@@ -159,6 +160,7 @@ class TenantMemberService:
         if member["user_deleted"] or member["user_status"] != 0:
             raise CustomException(msg="绑定账号已停用，不能复职", code=RET.FORBIDDEN.code)
         changed = False
+        revoked: dict | None = None
         if member["status"] != 0:
             from sqlalchemy import text
 
@@ -181,6 +183,8 @@ class TenantMemberService:
                     code=RET.CONFLICT.code,
                     error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
                 )
+            # 防御性兜底（M4）：清洗迁移前存量已停用成员可能残留的 Admin/项目任命
+            revoked = await revoke_member_current_grants(self.db, tenant_id=tenant_id, member_id=member_id)
             await self.db.execute(
                 text("UPDATE biz_tenant_member SET status = 0 WHERE id = :id AND tenant_id = :tid AND status = 1"),
                 {"id": member_id, "tid": tenant_id},
@@ -196,6 +200,7 @@ class TenantMemberService:
                 member_id=member_id,
                 user_id=member["user_id"],
                 reason=reason,
+                detail=revoked,
             )
         row = await MemberIsolatedCRUD(self.auth, self.db).get_or_404(id=member_id, msg="成员不存在")
         if changed:

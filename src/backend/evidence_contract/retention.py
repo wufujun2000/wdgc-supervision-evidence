@@ -10,7 +10,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from evidence_contract.dictionaries import SPECIAL_SCENE_TAGS, AttachTag, CaptureMode
+from evidence_contract.dictionaries import SPECIAL_SCENE_TAGS, STAGE_CODES, AttachTag, CaptureMode
 
 
 class RetentionClass(StrEnum):
@@ -113,6 +113,8 @@ def resolve_retention(
     - ``accident_forensic``：事故调查取证影像（无附加标识也可命中特殊场景档）；
     - ``monitor_raw``：定点监控原始连续视频（本地 90 天循环，不入云端长存档位）。
     """
+    if stage_code not in STAGE_CODES:
+        raise ValueError(f"非法施工阶段编码（仅允许 {'/'.join(STAGE_CODES)}）: {stage_code!r}")
     if monitor_raw:
         return _DECISIONS[RetentionClass.MONITOR_RAW]
     if accident_forensic or SPECIAL_SCENE_TAGS.intersection(tags):

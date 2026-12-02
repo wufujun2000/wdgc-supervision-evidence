@@ -93,24 +93,25 @@ class ProjectBaselineLockService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def _get_active_locks(self, tenant_id: int, project_id: int) -> list[BizProjectBaselineLockModel]:
+    async def _get_active_locks(
+        self, tenant_id: int, project_id: int, *, for_update: bool = False
+    ) -> list[BizProjectBaselineLockModel]:
         """当前生效锁定行（可能多行只用于冲突检测，绝不随机取一）。"""
-        return list(
-            (
-                await self.db.scalars(
-                    select(BizProjectBaselineLockModel).where(
-                        BizProjectBaselineLockModel.tenant_id == tenant_id,
-                        BizProjectBaselineLockModel.project_id == project_id,
-                        BizProjectBaselineLockModel.status == 0,
-                        BizProjectBaselineLockModel.is_deleted.is_(False),
-                    )
-                )
-            ).all()
+        stmt = select(BizProjectBaselineLockModel).where(
+            BizProjectBaselineLockModel.tenant_id == tenant_id,
+            BizProjectBaselineLockModel.project_id == project_id,
+            BizProjectBaselineLockModel.status == 0,
+            BizProjectBaselineLockModel.is_deleted.is_(False),
         )
+        if for_update and self.db.get_bind().dialect.name != "sqlite":
+            stmt = stmt.with_for_update()
+        return list((await self.db.scalars(stmt)).all())
 
-    async def _get_active_lock(self, tenant_id: int, project_id: int) -> BizProjectBaselineLockModel | None:
+    async def _get_active_lock(
+        self, tenant_id: int, project_id: int, *, for_update: bool = False
+    ) -> BizProjectBaselineLockModel | None:
         """锁后当前读：存在多条生效行视为数据冲突（不随机取一掩盖脏数据）。"""
-        locks = await self._get_active_locks(tenant_id, project_id)
+        locks = await self._get_active_locks(tenant_id, project_id, for_update=for_update)
         if len(locks) > 1:
             raise CustomException(
                 msg=f"项目 {project_id} 存在多条生效基线锁定，数据冲突", code=RET.CONFLICT.code
@@ -149,36 +150,62 @@ class ProjectBaselineLockService:
         if project_id_found is None:
             raise CustomException(msg=f"项目不存在或不属于当前租户: {project_id}", code=RET.NOT_FOUND.code)
 
-    async def lock(self, tenant_id: int, project_id: int, baseline_version_id: int) -> BaselineLockOutSchema:
-        """锁定/换锁基线版本：项目行锁串行化，锁后复查生效行；换版追加历史行，绝不复活旧行。"""
-        started_at = datetime.now(UTC)
+    async def lock(
+        self,
+        tenant_id: int,
+        project_id: int,
+        baseline_version_id: int,
+        *,
+        expected_lock_version: int | None = None,
+    ) -> BaselineLockOutSchema:
+        """锁定/换锁基线版本：项目行锁串行化＋显式整数乐观锁 lock_version 冲突检测；换版追加历史行，绝不复活旧行。"""
+        if expected_lock_version is not None and expected_lock_version < 0:
+            raise CustomException(msg="非法乐观锁版本号", code=RET.DATAERR.code)
+        if expected_lock_version is None:
+            had_txn = self.db.in_transaction()
+            pre_lock_active = await self._get_active_lock(tenant_id, project_id)
+            expected_version = pre_lock_active.lock_version if pre_lock_active is not None else 0
+            if not had_txn:
+                # 释放 SQLite 读锁及重置 MySQL RR 一致性读快照，避免后续升写锁死锁或读到旧快照
+                await self.db.rollback()
+            explicit_expected = False
+        else:
+            expected_version = expected_lock_version
+            explicit_expected = True
+
         await self._lock_project_row(tenant_id, project_id)
         version = await self.db.get(PlatNodeBaselineVersionModel, baseline_version_id)
         if version is None or version.is_deleted:
             raise CustomException(msg=f"平台基线版本不存在: {baseline_version_id}", code=RET.NOT_FOUND.code)
         if version.status != 1:
             raise CustomException(msg=f"只能锁定已发布基线版本（{version.version_code} 未发布）", code=RET.CONFLICT.code)
-        active = await self._get_active_lock(tenant_id, project_id)
+        if not explicit_expected:
+            self.db.expire_all()
+        active = await self._get_active_lock(tenant_id, project_id, for_update=True)
+        current_version = active.lock_version if active is not None else 0
+        if current_version != expected_version:
+            if not explicit_expected and active is not None and active.baseline_version_id == baseline_version_id:
+                out = BaselineLockOutSchema.model_validate(active)
+                await self.db.commit()
+                return out
+            raise CustomException(
+                msg="项目基线锁定已被并发请求变更，请重试", code=RET.CONFLICT.code
+            )
         if active is not None:
             if active.baseline_version_id == baseline_version_id:
                 # 同版本重复锁定幂等；但先结束已获得的行锁事务，避免调用方悬挂写事务
                 out = BaselineLockOutSchema.model_validate(active)
                 await self.db.commit()
                 return out
-            locked_time = active.locked_time
-            if locked_time is not None:
-                if locked_time.tzinfo is None:
-                    locked_time = locked_time.replace(tzinfo=UTC)
-                if locked_time >= started_at:
-                    # 当前生效行由并发请求在本次请求开始后写入：串行化后若直接替换会静默覆盖并发意图
-                    raise CustomException(
-                        msg="项目基线锁定已被并发请求变更，请重试", code=RET.CONFLICT.code
-                    )
             active.status = 1
             active.replaced_time = datetime.now(UTC)
             await self.db.flush()
         lock = BizProjectBaselineLockModel(
-            tenant_id=tenant_id, project_id=project_id, baseline_version_id=baseline_version_id, status=0
+            tenant_id=tenant_id,
+            project_id=project_id,
+            baseline_version_id=baseline_version_id,
+            lock_version=current_version + 1,
+            status=0,
         )
         self.db.add(lock)
         await self.db.flush()

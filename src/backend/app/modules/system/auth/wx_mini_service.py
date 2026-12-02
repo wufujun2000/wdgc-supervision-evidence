@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 import httpx
 from fastapi import Request
 from redis.asyncio.client import Redis
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.enums import RET, RedisInitKeyConfig
@@ -316,11 +317,12 @@ async def get_wx_login_user(*, db: AsyncSession, openid: str) -> UserModel:
     return await LoginService.prepare_user_for_login(db=db, user=user)
 
 
-async def get_wx_phone_login_user(*, db: AsyncSession, phone: str) -> UserModel:
-    """手机号登录用户准备入口（评审 T-03 闭环）：严禁未注册自动建号，高权禁止直接接管。
+async def get_wx_phone_login_user(*, db: AsyncSession, phone: str, openid: str) -> UserModel:
+    """手机号登录用户准备入口（评审 T-03 / C4 选项 A 收紧）：严禁未注册自动建号，高权禁止直接接管，且须核验 openid 已绑定同一账号。
 
     fail closed 分支：手机号未注册 → 403 WX_USER_NOT_REGISTERED；手机号重复（历史脏数据）
     → 409 MOBILE_ALREADY_EXISTS；高权账号 → 403 WX_PRIVILEGED_TAKEOVER_FORBIDDEN；
+    openid 未绑定 → 403 WX_OPENID_UNBOUND；openid 绑定他人 → 409 WX_OPENID_CONFLICT；
     账号停用 → 拒绝。
     """
     from sqlalchemy import select
@@ -359,6 +361,19 @@ async def get_wx_phone_login_user(*, db: AsyncSession, phone: str) -> UserModel:
             msg="高权限管理账号禁止使用微信手机号直接登录，请使用账号密码登录",
             code=RET.FORBIDDEN.code,
             error_code=error_codes.WX_PRIVILEGED_TAKEOVER_FORBIDDEN,
+        )
+    binding = await get_wx_binding_by_openid(db, openid)
+    if not binding:
+        raise CustomException(
+            msg="该微信尚未绑定平台账号，一期禁止裸手机号直登，请先通过账号密码复核完成微信绑定（wx-bind）后再登录",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.WX_OPENID_UNBOUND,
+        )
+    if binding.user_id != user.id:
+        raise CustomException(
+            msg="当前微信已绑定其他账号，与该手机号对应账号不一致，拒绝登录",
+            code=RET.CONFLICT.code,
+            error_code=error_codes.WX_OPENID_CONFLICT,
         )
     return await LoginService.prepare_user_for_login(db=db, user=user)
 
@@ -441,6 +456,50 @@ async def bind_wx_openid(
         )
 
     db.add(SysUserWxBindingModel(user_id=user.id, openid=openid, unionid=session_data.get("unionid")))
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        err_text = str(exc)
+        if "uq_sys_user_wx_binding_openid" in err_text or "sys_user_wx_binding.openid" in err_text:
+            raise CustomException(
+                msg="该微信已绑定其他账号，存在接管冲突，请联系平台超级管理员核实处理",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.WX_OPENID_CONFLICT,
+            ) from exc
+        if "uq_sys_user_wx_binding_user" in err_text or "sys_user_wx_binding.user_id" in err_text:
+            raise CustomException(
+                msg="该账号已绑定其他微信，请先解绑后再绑定",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.WX_USER_ALREADY_BOUND,
+            ) from exc
+        existing_own = (
+            (
+                await db.execute(
+                    select(SysUserWxBindingModel).where(
+                        SysUserWxBindingModel.user_id == user.id,
+                        SysUserWxBindingModel.is_deleted == False,  # noqa: E712
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing_own:
+            if existing_own.openid == openid:
+                await clear_password_failures(redis, user.username)
+                return
+            raise CustomException(
+                msg="该账号已绑定其他微信，请先解绑后再绑定",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.WX_USER_ALREADY_BOUND,
+            ) from exc
+        raise CustomException(
+            msg="该微信已绑定其他账号，存在接管冲突，请联系平台超级管理员核实处理",
+            code=RET.CONFLICT.code,
+            error_code=error_codes.WX_OPENID_CONFLICT,
+        ) from exc
+
     from app.modules.platform.member.service import write_identity_audit
 
     await write_identity_audit(
@@ -463,10 +522,12 @@ async def wx_mini_login(
     db: AsyncSession,
     code: str,
 ) -> LoginOutSchema:
-    """小程序登录编排（评审 T-03）：code → openid → 唯一绑定账号 → 签发 JWT。
+    """小程序登录编排（评审 T-03）：IP 限流 → code → openid → 唯一绑定账号 → 签发 JWT。
 
     严禁未绑定自动建号；高权账号禁止微信直接接管。登录类型记为 wx_mini（移动端 Token 配置）。
     """
+    request_ip = get_client_ip(request)
+    await LoginService._check_login_rate_limit(redis=redis, request_ip=request_ip)
     session_data = await code2session(code=code)
     openid = session_data["openid"]
     user = await get_wx_login_user(db=db, openid=openid)
@@ -487,14 +548,19 @@ async def wx_mini_phone_login(
     redis: Redis,
     db: AsyncSession,
     code: str,
+    login_code: str,
 ) -> LoginOutSchema:
-    """小程序手机号登录编排（评审 T-03）：code → 手机号 → 已注册普通账号 → 签发 JWT。
+    """小程序手机号登录编排（评审 T-03 / C4 选项 A）：IP 限流 → openid + 手机号 → 已绑定校验 → 签发 JWT。
 
-    严禁未注册自动建号；高权账号禁止直接接管。登录类型记为 wx_mini_phone；
+    严禁未注册自动建号；严禁未绑定 openid 裸手机号直登；高权账号禁止直接接管。登录类型记为 wx_mini_phone；
     响应额外携带手机号字段 mobile。
     """
+    request_ip = get_client_ip(request)
+    await LoginService._check_login_rate_limit(redis=redis, request_ip=request_ip)
+    session_data = await code2session(code=login_code)
+    openid = session_data["openid"]
     phone = await get_phone_number(redis=redis, code=code)
-    user = await get_wx_phone_login_user(db=db, phone=phone)
+    user = await get_wx_phone_login_user(db=db, phone=phone, openid=openid)
     token = await LoginService.create_token(
         request=request,
         redis=redis,

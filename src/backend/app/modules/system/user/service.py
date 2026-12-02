@@ -396,14 +396,38 @@ class UserService:
             await clear_password_failures(redis, user.username)
         return result
 
-    async def reset_password(self, data: ResetPasswordSchema) -> UserOutSchema:
+    async def reset_password(self, data: ResetPasswordSchema, redis=None) -> UserOutSchema:
+        """系统用户管理重置密码：与受控重置对齐（强改密＋清旧会话＋解除锁定＋写身份审计）。"""
         user = await UserCRUD(self.auth, self.db).get_or_404(id=data.id)
         if user.is_superuser:
             raise CustomException(msg="超级管理员密码不能重置")
 
         new_password_hash = await PwdUtil.ahash_password(password=data.password)
         await UserCRUD(self.auth, self.db).change_password(id=data.id, password_hash=new_password_hash)
-        return await self.detail(id=data.id)
+        user.pwd_must_change = True
+        await self.db.flush()
+
+        from app.modules.platform.member.service import purge_user_sessions, write_identity_audit
+
+        operator_id = self.auth.user.id if getattr(self.auth, "user", None) else None
+        await write_identity_audit(
+            self.db,
+            event_type="password_reset",
+            source="platform",
+            operator_user_id=operator_id,
+            user_id=user.id,
+            reason="系统用户管理重置密码",
+            detail={"must_change_password": True, "sessions_purged": redis is not None, "channel": "system_user_reset"},
+        )
+        result = await self.detail(id=data.id)
+        await self.db.commit()
+        if redis is not None:
+            from app.modules.system.auth.service import clear_password_failures
+
+            if getattr(user, "username", None):
+                await clear_password_failures(redis, user.username)
+            await purge_user_sessions(redis, {user.id})
+        return result
 
     async def forget_password(self, data: UserForgetPasswordSchema) -> None:
         """接受忘记密码申请，但不根据用户名直接改密。
@@ -424,11 +448,13 @@ class UserService:
 
         create_data = UserCreateSchema(
             username=data.username,
-            password=await PwdUtil.ahash_password(password=data.password),
+            password=data.password,
+            email=data.email,
             name=data.name or data.username,
             status=0,
         )
         create_data_dict = create_data.model_dump(exclude_none=True, exclude={"role_ids", "position_ids"})
+        create_data_dict["password"] = await PwdUtil.ahash_password(password=data.password)
         new_user = await UserCRUD(self.auth, self.db).create(data=create_data_dict)
         if not new_user:
             raise CustomException(msg="注册失败")

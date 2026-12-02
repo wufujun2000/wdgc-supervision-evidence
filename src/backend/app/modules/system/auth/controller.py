@@ -177,12 +177,13 @@ async def wx_mini_phone_login_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     body: Annotated[WxPhoneLoginSchema, Body(description="微信小程序手机号登录参数")],
 ) -> JSONResponse:
-    """微信小程序手机号登录：getPhoneNumber 回调的 code 换取手机号后签发 JWT。"""
+    """微信小程序手机号登录（选项 A 收紧）：须核验当前微信 openid 已完成账密绑定且与手机号账号一致。"""
     result: LoginOutSchema = await wx_mini_phone_login(
         request=request,
         redis=redis,
         db=db,
         code=body.code,
+        login_code=body.login_code,
     )
     return SuccessResponse(data=result, msg="登录成功")
 

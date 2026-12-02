@@ -55,7 +55,7 @@ class BizProjectMemberModel(TenantModelMixin, UserMixin):
 
 
 class BizProjectMemberHazardModel(TenantModelMixin):
-    """专监在指定项目内负责的危大类别集合（01~12）。"""
+    """专监在指定项目内负责的危大类别集合（01~11）。"""
 
     __tablename__: str = "biz_project_member_hazard"
     __table_args__ = (

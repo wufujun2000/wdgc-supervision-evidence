@@ -257,6 +257,10 @@ def test_retention_priority_matrix() -> None:
     # 全档位 WORM 均为对象级（监控原始视频除外：本地循环不入云端）
     for decision in (v_decision, acc, routine):
         assert decision.worm_object_level
+    # 非法施工阶段编码不得静默降档为 3 年 ROUTINE_P（M4）
+    for bad_stage in ("3", "", "04"):
+        with pytest.raises(ValueError, match="非法施工阶段编码"):
+            resolve_retention(capture_mode=CaptureMode.PHOTO_ONLY, stage_code=bad_stage)
 
 
 # ── 元数据校验模型（D-4）──────────────────────────────────────────────

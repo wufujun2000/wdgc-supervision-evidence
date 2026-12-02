@@ -12,7 +12,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.enums import RET
@@ -189,7 +189,7 @@ class BaselineService:
             await self.db.execute(
                 select(
                     func.count(PlatStandardNodeModel.id),
-                    func.count(PlatStandardNodeModel.id).filter(PlatStandardNodeModel.capture_mode == "V"),
+                    func.coalesce(func.sum(case((PlatStandardNodeModel.capture_mode == "V", 1), else_=0)), 0),
                 ).where(PlatStandardNodeModel.version_id == version_id, PlatStandardNodeModel.is_deleted.is_(False))
             )
         ).one()

@@ -722,7 +722,7 @@ class MemberService:
             raise CustomException(
                 msg="企业未处于启用状态，冻结企业请使用「补设拥有者并解冻」或先解冻",
                 code=RET.CONFLICT.code,
-                error_code=error_codes.ENTERPRISE_NOT_FROZEN,
+                error_code=error_codes.ENTERPRISE_NOT_ACTIVE,
             )
         out = await self._reinstate_locked(member=member, source="platform", reason=reason)
         await self.db.commit()
@@ -739,6 +739,7 @@ class MemberService:
         if member["user_deleted"] or member["user_status"] != 0:
             raise CustomException(msg="绑定账号已停用，不能复职", code=RET.FORBIDDEN.code)
         changed = False
+        revoked: dict | None = None
         if member["status"] != 0:
             # 复职与绑定同一校验：仍在其他企业启用中 → 409（账号行锁由调用方持有）
             conflict = (
@@ -757,6 +758,8 @@ class MemberService:
                     code=RET.CONFLICT.code,
                     error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
                 )
+            # 防御性兜底（M4）：清洗迁移前存量已停用成员可能残留的 Admin/项目任命
+            revoked = await revoke_member_current_grants(self.db, tenant_id=tenant_id, member_id=member_id)
             await self.db.execute(text("UPDATE biz_tenant_member SET status = 0 WHERE id = :id AND status = 1"), {"id": member_id})
             changed = True
         if changed:
@@ -769,6 +772,7 @@ class MemberService:
                 member_id=member_id,
                 user_id=member["user_id"],
                 reason=reason,
+                detail=revoked,
             )
         row = await MemberCRUD(self.auth, self.db).get(id=member_id)
         if changed:
@@ -854,6 +858,7 @@ class MemberService:
         if existing:
             member_id = existing["id"]
             if existing["status"] != 0:
+                await revoke_member_current_grants(self.db, tenant_id=tenant_id, member_id=member_id)
                 await self.db.execute(text("UPDATE biz_tenant_member SET status = 0 WHERE id = :id"), {"id": member_id})
         else:
             member = await MemberCRUD(self.auth, self.db).create(

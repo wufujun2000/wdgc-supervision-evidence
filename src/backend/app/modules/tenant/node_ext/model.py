@@ -52,8 +52,9 @@ class BizProjectBaselineLockModel(TenantModelMixin, UserMixin):
     __table_args__ = (
         # 换版历史：同一 (project_id, baseline_version_id) 可多次出现（v1→v2→v1 回退必须成功），
         # 故不设 pair 唯一约束；以 (project_id, status) 索引支撑「当前生效行」查询，
-        # 「任意时刻至多一条 status=0」由服务层项目行锁＋锁后复查保证（同 biz_project_member 先例）。
+        # 「任意时刻至多一条 status=0」由服务层项目行锁＋锁后复查＋lock_version 乐观锁保证。
         Index("ix_biz_project_baseline_lock_project_status", "project_id", "status"),
+        UniqueConstraint("project_id", "lock_version", name="uq_biz_project_baseline_lock_project_version"),
         {"comment": "项目基线版本锁定表"},
     )
 
@@ -63,6 +64,9 @@ class BizProjectBaselineLockModel(TenantModelMixin, UserMixin):
     baseline_version_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("plat_node_baseline_version.id", ondelete="RESTRICT"), index=True,
         nullable=False, comment="锁定的平台基线版本ID",
+    )
+    lock_version: Mapped[int] = mapped_column(
+        Integer, default=1, nullable=False, comment="项目换锁乐观锁版本号(从1递增)"
     )
     status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="锁定状态(0:生效 1:被替换)")
     locked_time: Mapped[datetime] = mapped_column(

@@ -453,6 +453,71 @@ class TestDisableReinstateSemantics:
         assert resp.status_code < 300, resp.text
         assert resp.json()["data"]["status"] == 0
 
+        # M3：冻结企业执行常规复职 → 409 ENTERPRISE_NOT_ACTIVE（而非 ENTERPRISE_NOT_FROZEN）
+        assert test_client.post(f"/tenant/members/{env['member']['id']}/disable", headers=env["owner_headers"]).json()["success"] is True
+        assert test_client.post(f"/platform/enterprise/freeze/{env['ent']['id']}", headers=auth_headers).json()["success"] is True
+        frozen_resp = test_client.post(
+            f"/platform/enterprise/members/{env['member']['id']}/reinstate",
+            json={"reason": "冻结企业误复职"},
+            headers=auth_headers,
+        )
+        assert frozen_resp.status_code == 409
+        assert frozen_resp.json()["error_code"] == error_codes.ENTERPRISE_NOT_ACTIVE
+
+    def test_reinstate_defensively_revokes_legacy_residual_grants(self, test_client: TestClient, auth_headers: dict) -> None:
+        """M4：复职核心防御性调用 revoke_member_current_grants，兜底清洗迁移前已停用成员残留的 Admin/项目任命。"""
+        from sqlalchemy import text
+
+        env = self._prepare_granted_member(test_client, auth_headers)
+        mid = env["member"]["id"]
+        tid = env["ent"]["id"]
+        pid = env["project"]["id"]
+        assert test_client.post(f"/tenant/members/{mid}/disable", headers=env["owner_headers"]).json()["success"] is True
+
+        async def _seed_dirty_residuals() -> None:
+            async with async_db_session() as session, session.begin():
+                admin_id = (
+                    await session.execute(
+                        text(
+                            "INSERT INTO biz_tenant_admin (tenant_id, member_id, uuid, is_deleted, created_time, updated_time)"
+                            " VALUES (:tid, :mid, :uuid, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        ),
+                        {"tid": tid, "mid": mid, "uuid": uuid.uuid4().hex},
+                    )
+                ).lastrowid
+                await session.execute(
+                    text(
+                        "INSERT INTO biz_tenant_admin_permission (tenant_id, admin_id, permission_code, uuid, is_deleted, created_time, updated_time)"
+                        " VALUES (:tid, :aid, 'tenant_member_manage', :uuid, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                    ),
+                    {"tid": tid, "aid": admin_id, "uuid": uuid.uuid4().hex},
+                )
+                await session.execute(
+                    text("UPDATE biz_project_member SET status = 0 WHERE id = :apid"),
+                    {"apid": env["appointment"]["id"]},
+                )
+
+        _run(_seed_dirty_residuals())
+
+        resp = test_client.post(f"/tenant/members/{mid}/reinstate", json={"reason": "清洗残留复职"}, headers=env["owner_headers"])
+        assert resp.status_code < 300, resp.text
+        assert resp.json()["data"]["is_admin"] is False
+
+        async def _check_cleaned() -> tuple[int, int]:
+            async with async_db_session() as session:
+                admins = (
+                    await session.execute(text("SELECT COUNT(*) FROM biz_tenant_admin WHERE member_id = :mid"), {"mid": mid})
+                ).scalar_one()
+                active_appts = (
+                    await session.execute(
+                        text("SELECT COUNT(*) FROM biz_project_member WHERE project_id = :pid AND member_id = :mid AND status = 0"),
+                        {"pid": pid, "mid": mid},
+                    )
+                ).scalar_one()
+                return int(admins), int(active_appts)
+
+        assert _run(_check_cleaned()) == (0, 0)
+
 
 # ── T-03 手机号 / 微信 / 受控重置 ───────────────────────────────
 class TestMobileWxAndPasswordReset:
@@ -475,39 +540,78 @@ class TestMobileWxAndPasswordReset:
         assert resp.json()["error_code"] == error_codes.MOBILE_ALREADY_EXISTS
 
     def test_wx_phone_login_fail_closed(self, test_client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-        """未注册禁止自动建号；高权（Owner）禁止直接接管；普通成员可登录。"""
+        """C4 选项 A：必须同时核验 openid 已完成账密绑定；禁未注册自动建号、禁高权接管、禁未绑定裸手机号接管 SZ 等账号。"""
         from app.modules.system.auth import wx_mini_service as wx
 
         async def fake_phone(redis, code):
             return fake_phone.number
 
-        monkeypatch.setattr(wx, "get_phone_number", fake_phone)
+        openid_holder = {"openid": f"oid_phone_{uuid.uuid4().hex[:12]}"}
 
-        # 未注册
+        async def fake_code2session(code: str):
+            return {"openid": openid_holder["openid"], "session_key": "s", "unionid": None}
+
+        monkeypatch.setattr(wx, "get_phone_number", fake_phone)
+        monkeypatch.setattr(wx, "code2session", fake_code2session)
+
+        # 缺少 login_code（裸手机号直登请求）→ 422
+        assert test_client.post("/system/auth/wx-phone-login", json={"code": "x"}).status_code == 422
+
+        # 未注册手机号 → 403 WX_USER_NOT_REGISTERED
         fake_phone.number = f"137{uuid.uuid4().int % 10**8:08d}"
-        resp = test_client.post("/system/auth/wx-phone-login", json={"code": "x"})
+        resp = test_client.post("/system/auth/wx-phone-login", json={"code": "x", "login_code": "l1"})
         assert resp.status_code == 403
         assert resp.json()["error_code"] == error_codes.WX_USER_NOT_REGISTERED
 
-        # 高权：企业 Owner
+        # 高权：企业 Owner → 403 WX_PRIVILEGED_TAKEOVER_FORBIDDEN
         ent = _provision(test_client, auth_headers)
         owner_uid = ent["admin_user_id"]
         owner_mobile = f"138{uuid.uuid4().int % 10**8:08d}"
         assert test_client.put(f"/system/user/update/{owner_uid}", json={"mobile": owner_mobile}, headers=auth_headers).json()["success"] is True
         fake_phone.number = owner_mobile
-        resp = test_client.post("/system/auth/wx-phone-login", json={"code": "x"})
+        resp = test_client.post("/system/auth/wx-phone-login", json={"code": "x", "login_code": "l1"})
         assert resp.status_code == 403
         assert resp.json()["error_code"] == error_codes.WX_PRIVILEGED_TAKEOVER_FORBIDDEN
 
-        # 普通成员：放行并签发移动端会话
+        # 未绑定 openid 的普通成员 与 项目总监（SZ）→ 一律 403 WX_OPENID_UNBOUND（堵住裸手机号接管口子）
         owner_headers = _login(test_client, ent["admin_username"], USER_PWD)
         member = _create_member(test_client, owner_headers, account=_account())
         member_mobile = f"136{uuid.uuid4().int % 10**8:08d}"
         assert test_client.put(
             f"/system/user/update/{member['user_id']}", json={"mobile": member_mobile}, headers=auth_headers
         ).json()["success"] is True
+        sz_member = _create_member(test_client, owner_headers, account=_account())
+        sz_mobile = f"135{uuid.uuid4().int % 10**8:08d}"
+        assert test_client.put(
+            f"/system/user/update/{sz_member['user_id']}", json={"mobile": sz_mobile}, headers=auth_headers
+        ).json()["success"] is True
+        project = test_client.post("/tenant/projects", json={"name": f"wx总监-{uuid.uuid4().hex[:6]}"}, headers=owner_headers).json()["data"]
+        assert test_client.post(
+            f"/tenant/projects/{project['id']}/members", json={"member_id": sz_member["id"], "role_code": "SZ"}, headers=owner_headers
+        ).status_code < 300
+
+        for phone in (member_mobile, sz_mobile):
+            fake_phone.number = phone
+            unbound = test_client.post("/system/auth/wx-phone-login", json={"code": "x", "login_code": "l1"})
+            assert unbound.status_code == 403
+            assert unbound.json()["error_code"] == error_codes.WX_OPENID_UNBOUND
+
+        # 账密复核完成 wx-bind 后，匹配 openid → 放行并签发移动端会话
+        bind_resp = test_client.post(
+            "/system/auth/wx-bind",
+            json={"code": "l1", "username": member["username"], "password": USER_PWD},
+        )
+        assert bind_resp.status_code < 300, bind_resp.text
+
+        # openid 已绑定 member，却拿着 SZ 的手机号尝试登录 → 409 WX_OPENID_CONFLICT
+        fake_phone.number = sz_mobile
+        mismatch = test_client.post("/system/auth/wx-phone-login", json={"code": "x", "login_code": "l1"})
+        assert mismatch.status_code == 409
+        assert mismatch.json()["error_code"] == error_codes.WX_OPENID_CONFLICT
+
+        # openid 与手机号归属一致 → 200 登录成功
         fake_phone.number = member_mobile
-        resp = test_client.post("/system/auth/wx-phone-login", json={"code": "x"})
+        resp = test_client.post("/system/auth/wx-phone-login", json={"code": "x", "login_code": "l1"})
         assert resp.status_code == 200, resp.text
         session = _snapshot(resp.json()["data"]["access_token"])
         assert session["login_type"] == "wx_mini_phone" and session["client"] == "mp"
@@ -649,6 +753,31 @@ class TestMobileWxAndPasswordReset:
             f"/platform/user-admin/{admin_id}/password-reset", json={"reason": "超管目标", "confirm": True}, headers=auth_headers
         ).status_code == 403
 
+    def test_legacy_system_user_password_reset_aligned(self, test_client: TestClient, auth_headers: dict) -> None:
+        """M4：旧接口 PUT /system/user/password/reset/{id} 对齐强改密、清旧会话、解锁定、写审计。"""
+        uid, username, password = _mk_user(test_client, auth_headers)
+        _provision(test_client, auth_headers, admin_user_id=uid)
+        old_headers = _login(test_client, username, password)
+
+        # 触发锁定
+        for _ in range(5):
+            test_client.post("/system/auth/login", data={"username": username, "password": "WrongPwd1"})
+        assert test_client.post("/system/auth/login", data={"username": username, "password": password}).status_code == 429
+
+        reset_pwd = "ResetAlign#9"
+        resp = test_client.put(
+            f"/system/user/password/reset/{uid}", json={"password": reset_pwd}, headers=auth_headers
+        )
+        assert resp.status_code == 200, resp.text
+        # 旧会话已被清退
+        assert test_client.get("/system/user/current/info", headers=old_headers).status_code == 401
+        # 锁已解除且触发强改密
+        login = test_client.post("/system/auth/login", data={"username": username, "password": reset_pwd})
+        assert login.status_code == 200, login.text
+        assert login.json()["data"]["user_info"]["must_change_password"] is True
+        audits = _run(_identity_audits("password_reset", user_id=uid))
+        assert len(audits) == 1 and reset_pwd not in (audits[0]["detail"] or "")
+
 
 # ── T-04 密码与会话策略 ─────────────────────────────────────────
 class TestPasswordAndSessionPolicy:
@@ -693,16 +822,64 @@ class TestPasswordAndSessionPolicy:
         assert session["refresh_ttl"] == 7 * 24 * 3600
         assert session["max_lifetime"] == 7 * 24 * 3600
 
-        # Refresh 轮换：旧 refresh 重放 → 会话撤销（401 语义）
+        # Refresh 轮换：必须返回不同令牌；旧 refresh 重放 → 会话撤销（401 语义）
         login = test_client.post("/system/auth/login", data={"username": username, "password": password}).json()["data"]
         rotated = test_client.post("/system/auth/token/refresh", json=login["refresh_token"])
         assert rotated.status_code == 200, rotated.text
+        rotated_data = rotated.json()["data"]
+        assert rotated_data["refresh_token"] != login["refresh_token"]
+        assert rotated_data["access_token"] != login["access_token"]
         replay = test_client.post("/system/auth/token/refresh", json=login["refresh_token"])
         assert replay.status_code in (400, 401)
         # 会话被撤销：新 access 也失效
         assert test_client.get(
-            "/system/user/current/info", headers={"Authorization": f"Bearer {rotated.json()['data']['access_token']}"}
+            "/system/user/current/info", headers={"Authorization": f"Bearer {rotated_data['access_token']}"}
         ).status_code == 401
+
+    def test_refresh_token_same_second_and_cross_time_rotation(self, test_client: TestClient, auth_headers: dict) -> None:
+        """C3：PC 端（refresh_ttl==max_lifetime==7d）及 MP 后 14 天窗口同秒/跨时间刷新 new != old，重放必撤销。"""
+        from datetime import UTC, datetime, timedelta
+
+        from conftest import _mock_redis_store
+
+        from app.core.security import decode_access_token
+
+        uid, username, password = _mk_user(test_client, auth_headers)
+        _provision(test_client, auth_headers, admin_user_id=uid)
+
+        for login_type, offset_seconds in (("PC端", 0), ("PC端", 2 * 3600), ("PC端", 24 * 3600), ("wx_mini", 20 * 24 * 3600)):
+            login_resp = test_client.post(
+                "/system/auth/login",
+                data={"username": username, "password": password, "login_type": login_type},
+            )
+            assert login_resp.status_code == 200, login_resp.text
+            tokens = login_resp.json()["data"]
+            old_refresh = tokens["refresh_token"]
+            sid = decode_access_token(tokens["access_token"]).sub
+            if offset_seconds:
+                session_key = f"user_session:{sid}".encode()
+                raw = _mock_redis_store.get(session_key) or _mock_redis_store.get(f"user_session:{sid}")  # type: ignore[arg-type]
+                if raw is None:
+                    session_key = f"user_session:{sid}"  # type: ignore[assignment]
+                    raw = _mock_redis_store[session_key]  # type: ignore[index]
+                payload = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+                payload["created_at"] = (datetime.now(UTC) - timedelta(seconds=offset_seconds)).isoformat()
+                encoded = json.dumps(payload, ensure_ascii=False)
+                _mock_redis_store[session_key] = encoded.encode() if isinstance(raw, bytes) else encoded  # type: ignore[index]
+
+            # 同一秒内连续刷新，jti 随机性保证 new_refresh != old_refresh
+            refreshed = test_client.post("/system/auth/token/refresh", json=old_refresh)
+            assert refreshed.status_code == 200, refreshed.text
+            new_tokens = refreshed.json()["data"]
+            assert new_tokens["refresh_token"] != old_refresh
+            assert decode_access_token(new_tokens["refresh_token"]).jti != decode_access_token(old_refresh).jti
+
+            # 重放旧令牌 → 撤销整个会话，新 access 立即 401
+            replay = test_client.post("/system/auth/token/refresh", json=old_refresh)
+            assert replay.status_code in (400, 401)
+            assert test_client.get(
+                "/system/user/current/info", headers={"Authorization": f"Bearer {new_tokens['access_token']}"}
+            ).status_code == 401
 
     def test_progressive_rehash_on_login(self, test_client: TestClient, auth_headers: dict) -> None:
         """存量低迭代 PBKDF2 哈希：登录成功后按当前 600k 策略再哈希。"""
@@ -731,8 +908,31 @@ class TestPasswordAndSessionPolicy:
         upgraded = _run(_load_hash())
         assert upgraded.startswith("$pbkdf2-sha256$600000$"), "登录成功后必须按当前策略再哈希"
 
-    def test_initial_password_response_no_store_and_must_change(self, test_client: TestClient, auth_headers: dict) -> None:
-        """一步开通生成初始密码：no-store＋首次强改密门；租户新建成员同样返回一次性密码。"""
+    def test_initial_password_response_no_store_and_must_change(
+        self, test_client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """一步开通生成初始密码：no-store＋首次强改密门；租户新建成员同样返回一次性密码；操作日志脱敏。"""
+        from app.config.setting import settings
+        from app.core.router_class import _redact_sensitive
+
+        redacted = _redact_sensitive(
+            {
+                "data": {
+                    "admin_initial_password": "Secret1!",
+                    "initial_password": "Secret2!",
+                    "new_password": "Secret3!",
+                }
+            }
+        )
+        assert redacted == {
+            "data": {
+                "admin_initial_password": "******",
+                "initial_password": "******",
+                "new_password": "******",
+            }
+        }
+
+        monkeypatch.setattr(settings, "OPERATION_RECORD_METHOD", ["POST", "PUT", "PATCH", "DELETE"])
         username = f"icp_{uuid.uuid4().hex[:8]}"
         resp = test_client.post(
             "/platform/enterprise/create",
@@ -743,16 +943,61 @@ class TestPasswordAndSessionPolicy:
         assert resp.headers.get("Cache-Control") == "no-store"
         initial = resp.json()["data"]["admin_initial_password"]
         assert initial
+
+        monkeypatch.setattr(settings, "OPERATION_RECORD_METHOD", [])
         login = test_client.post("/system/auth/login", data={"username": username, "password": initial}).json()["data"]
         assert login["user_info"]["must_change_password"] is True
 
         # 租户侧新建账号成员：一次性密码返回＋no-store
         ent2 = _provision(test_client, auth_headers)
         owner_headers = _login(test_client, ent2["admin_username"], USER_PWD)
+
+        monkeypatch.setattr(settings, "OPERATION_RECORD_METHOD", ["POST", "PUT", "PATCH", "DELETE"])
         member_resp = test_client.post("/tenant/members", json={"account": _account(password=None)}, headers=owner_headers)
         assert member_resp.status_code < 300, member_resp.text
         assert member_resp.headers.get("Cache-Control") == "no-store"
-        assert member_resp.json()["data"]["initial_password"]
+        member_initial = member_resp.json()["data"]["initial_password"]
+        assert member_initial
+
+        # C2：操作日志脱敏断言 — initial_password / admin_initial_password / new_password 必须落库为 ******
+        reset_resp = test_client.post(
+            f"/platform/user-admin/{member_resp.json()['data']['user_id']}/password-reset",
+            json={"reason": "日志脱敏验证", "confirm": True},
+            headers=auth_headers,
+        )
+        assert reset_resp.status_code < 300, reset_resp.text
+        reset_pwd = reset_resp.json()["data"]["new_password"]
+
+        from sqlalchemy import text
+
+        async def _load_op_logs() -> list[tuple[str, str, str]]:
+            async with async_db_session() as session:
+                rows = (
+                    await session.execute(
+                        text(
+                            "SELECT request_path, request_payload, response_json FROM sys_operation_log"
+                            " WHERE request_path LIKE '%/platform/enterprise/create'"
+                            " OR request_path LIKE '%/tenant/members'"
+                            " OR request_path LIKE '%/password-reset'"
+                            " ORDER BY id"
+                        )
+                    )
+                ).all()
+                return [(r[0], r[1] or "", r[2] or "") for r in rows]
+
+        logs = _run(_load_op_logs())
+        by_suffix = {
+            "enterprise": [r for r in logs if r[0].endswith("/platform/enterprise/create")],
+            "member": [r for r in logs if r[0].endswith("/tenant/members")],
+            "reset": [r for r in logs if r[0].endswith("/password-reset")],
+        }
+        assert by_suffix["enterprise"] and by_suffix["member"] and by_suffix["reset"]
+        for secret in (initial, member_initial, reset_pwd):
+            for _, req_p, resp_j in logs:
+                assert secret not in req_p and secret not in resp_j, "明文初始/重置密码绝不能落入操作日志"
+        assert '"admin_initial_password": "******"' in by_suffix["enterprise"][-1][2]
+        assert '"initial_password": "******"' in by_suffix["member"][-1][2]
+        assert '"new_password": "******"' in by_suffix["reset"][-1][2]
 
 
 # ── T-08 项目任命约束 ───────────────────────────────────────────
@@ -884,6 +1129,23 @@ class TestProjectAppointmentConstraints:
                 ).scalar_one()
 
         assert _run(_count()) == 2
+
+    def test_hazard_codes_single_source_rejects_obsolete_12(self, test_client: TestClient, auth_headers: dict) -> None:
+        """M1：HAZARD_CODES 与 evidence_contract.CATEGORY_CODES 同源（仅 01~11），废止的第 12 类被 403 拒绝。"""
+        from app.core.tenant_permission import HAZARD_CODES
+        from evidence_contract import CATEGORY_CODES
+
+        assert HAZARD_CODES == frozenset(str(c) for c in CATEGORY_CODES)
+        assert "12" not in HAZARD_CODES
+
+        env = self._env(test_client, auth_headers)
+        pid = env["project"]["id"]
+        rejected = test_client.post(
+            f"/tenant/projects/{pid}/members",
+            json={"member_id": env["m1"]["id"], "role_code": "SP", "hazard_codes": ["12"]},
+            headers=env["owner_headers"],
+        )
+        assert rejected.status_code == 403
 
     async def test_concurrent_sz_assign_single_winner(self, test_client: TestClient) -> None:
         """双成员并发任命 SZ：项目行锁序列化，仅一成一 409（MySQL/PG）。"""

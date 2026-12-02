@@ -65,6 +65,7 @@ class BaselineLockOutSchema(BaseModel):
     id: int
     project_id: int
     baseline_version_id: int
+    lock_version: int
     status: int
     locked_time: datetime
     replaced_time: datetime | None

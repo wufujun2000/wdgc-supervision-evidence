@@ -29,6 +29,7 @@ from app.modules.tenant.project.model import BizProjectModel
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NODES_JSON = REPO_ROOT / "docs" / "04-baseline-data" / "standard_nodes_215_v20261130.json"
 MIGRATION_PATH = Path(__file__).parent.parent / "app/alembic/versions/2026_12_01_1000_b7c8d9e0f1a2.py"
+MIGRATION_LOCK_VERSION_PATH = Path(__file__).parent.parent / "app/alembic/versions/2026_12_02_1130_d0e1f2a3b4c5.py"
 
 _TENANT_A = 1
 _TENANT_B = 2
@@ -125,7 +126,7 @@ async def test_baseline_lifecycle_and_assembly_slice(db: AsyncSession) -> None:
     # 项目锁版本 → 装配＝锁定版本 215 节点 ∪ 本租户 1 条扩展
     lock_service = ProjectBaselineLockService(db)
     lock = await lock_service.lock(_TENANT_A, 101, version.id)
-    assert lock.status == 0
+    assert lock.status == 0 and lock.lock_version == 1
     assembled = await lock_service.assemble_project_nodes(_TENANT_A, 101)
     assert assembled.baseline_version_code == "2026-11-30-v1"
     assert len(assembled.standard_nodes) == 215
@@ -149,7 +150,7 @@ async def test_baseline_lifecycle_and_assembly_slice(db: AsyncSession) -> None:
     )
     await baseline.publish_version(v2.id)
     relock = await lock_service.lock(_TENANT_A, 101, v2.id)
-    assert relock.baseline_version_id == v2.id
+    assert relock.baseline_version_id == v2.id and relock.lock_version == 2
     locks = (await db.scalars(sa.select(BizProjectBaselineLockModel).where(BizProjectBaselineLockModel.project_id == 101).order_by(BizProjectBaselineLockModel.id))).all()
     assert {item.status for item in locks} == {0, 1}  # 旧锁被替换留痕
     assert sum(1 for item in locks if item.status == 0) == 1  # 任意时刻恰好一条生效
@@ -160,9 +161,14 @@ async def test_baseline_lifecycle_and_assembly_slice(db: AsyncSession) -> None:
     v1_nodes = await baseline.list_nodes(version.id)
     assert len(v1_nodes) == 215  # 历史版本快照不被升级改写
 
+    # 显式传入过时 expected_lock_version → 409；传入当前 version=2 → 成功递增到 3
+    with pytest.raises(CustomException, match="并发请求变更") as stale_exc:
+        await lock_service.lock(_TENANT_A, 101, version.id, expected_lock_version=1)
+    assert stale_exc.value.code == RET.CONFLICT.code
+
     # v2→v1 回退：追加新历史行，绝不复活/改写旧 v1 行（pair 唯一约束已移除）
-    rolled_back = await lock_service.lock(_TENANT_A, 101, version.id)
-    assert rolled_back.baseline_version_id == version.id
+    rolled_back = await lock_service.lock(_TENANT_A, 101, version.id, expected_lock_version=2)
+    assert rolled_back.baseline_version_id == version.id and rolled_back.lock_version == 3
     history = (
         await db.scalars(
             sa.select(BizProjectBaselineLockModel)
@@ -236,7 +242,7 @@ async def test_lock_detects_multiple_active_rows(db: AsyncSession) -> None:
     await service.lock(_TENANT_A, 101, published.id)
     db.add(
         BizProjectBaselineLockModel(
-            tenant_id=_TENANT_A, project_id=101, baseline_version_id=published.id, status=0
+            tenant_id=_TENANT_A, project_id=101, baseline_version_id=published.id, lock_version=2, status=0
         )
     )
     await db.commit()
@@ -281,7 +287,9 @@ async def test_concurrent_relock_different_versions_single_winner(tmp_path: Path
         async def _lock(version_id: int) -> None:
             async with session_factory() as session:
                 try:
-                    await ProjectBaselineLockService(session).lock(_TENANT_A, 303, version_id)
+                    await ProjectBaselineLockService(session).lock(
+                        _TENANT_A, 303, version_id, expected_lock_version=0
+                    )
                     outcomes.append("success")
                 except CustomException as exc:
                     outcomes.append(f"conflict:{exc.code}")
@@ -313,8 +321,8 @@ def test_ext_schema_validation() -> None:
 # ── 手写迁移保真：upgrade 产物 ≡ 模型 metadata，downgrade 全量回滚 ──────
 
 
-def _load_migration():
-    spec = importlib.util.spec_from_file_location("b1_migration_under_test", MIGRATION_PATH)
+def _load_migration(path: Path = MIGRATION_PATH, name: str = "b1_migration_under_test"):
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -326,6 +334,7 @@ def test_migration_upgrade_matches_metadata_and_downgrade(tmp_path: Path) -> Non
     from alembic.operations import Operations
 
     migration = _load_migration()
+    lock_version_migration = _load_migration(MIGRATION_LOCK_VERSION_PATH, "b1_lock_version_migration_under_test")
     engine = sa.create_engine(f"sqlite:///{tmp_path}/mig.db")
     new_tables = {
         "plat_node_baseline_version",
@@ -338,6 +347,7 @@ def test_migration_upgrade_matches_metadata_and_downgrade(tmp_path: Path) -> Non
         MappedBase.metadata.create_all(conn, tables=deps)
         with Operations.context(MigrationContext.configure(conn)):
             migration.upgrade()
+            lock_version_migration.upgrade()
 
         inspector = sa.inspect(conn)
         for table_name in sorted(new_tables):
@@ -361,6 +371,7 @@ def test_migration_upgrade_matches_metadata_and_downgrade(tmp_path: Path) -> Non
             assert expected_uniques <= actual_uniques, f"{table_name} 唯一约束漂移: {expected_uniques - actual_uniques}"
 
         with Operations.context(MigrationContext.configure(conn)):
+            lock_version_migration.downgrade()
             migration.downgrade()
         remaining = set(sa.inspect(conn).get_table_names())
         assert not (new_tables & remaining)

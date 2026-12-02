@@ -30,7 +30,7 @@ class ProjectAssignSchema(BaseModel):
 
     member_id: int = Field(..., ge=1, description="本租户有效成员ID")
     role_code: str = Field(..., pattern="^(SZ|SP|SA)$", description="项目角色(SZ:总监 SP:专监 SA:监理员)")
-    hazard_codes: list[str] = Field(default_factory=list, description="专监危大类别集合(01~12；SP 必填，SZ/SA 必须为空)")
+    hazard_codes: list[str] = Field(default_factory=list, description="专监危大类别集合(01~11；SP 必填，SZ/SA 必须为空)")
 
 
 class ProjectReplaceSchema(BaseModel):
@@ -41,7 +41,7 @@ class ProjectReplaceSchema(BaseModel):
 
     member_id: int = Field(..., ge=1, description="新任成员ID（本租户有效成员）")
     role_code: str = Field(..., pattern="^(SZ|SP|SA)$", description="新任项目角色(SZ:总监 SP:专监 SA:监理员)")
-    hazard_codes: list[str] = Field(default_factory=list, description="专监危大类别集合(01~12；SP 必填，SZ/SA 必须为空)")
+    hazard_codes: list[str] = Field(default_factory=list, description="专监危大类别集合(01~11；SP 必填，SZ/SA 必须为空)")
     reason: str = Field(..., min_length=1, max_length=500, description="换任/调岗原因（必填，写入身份审计）")
     confirm: Literal[True] = Field(..., description="二次确认（必须为 true）")
 
