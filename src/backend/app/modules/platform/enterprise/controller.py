@@ -11,8 +11,17 @@ from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema, PageResultSchema, PaginationQueryParam
 from app.core.dependencies import db_getter, get_current_user, redis_getter
 from app.core.router_class import OperationLogRoute
-from app.modules.platform.member.schema import MemberBindSchema, MemberOutSchema, OwnerAuditOutSchema, OwnerTransferOutSchema, OwnerTransferSchema
-from app.modules.platform.member.service import MemberService
+from app.modules.platform.member.schema import (
+    MemberBindSchema,
+    MemberDisableSchema,
+    MemberOutSchema,
+    MemberReinstateSchema,
+    OwnerAuditOutSchema,
+    OwnerReinstateSchema,
+    OwnerTransferOutSchema,
+    OwnerTransferSchema,
+)
+from app.modules.platform.member.service import MemberService, verify_transfer_password
 
 from .schema import EnterpriseCreateSchema, EnterpriseOutSchema, EnterpriseProvisionOutSchema, EnterpriseQueryParam, EnterpriseUpdateSchema
 from .service import EnterpriseService
@@ -28,7 +37,11 @@ async def create_enterprise_controller(
     data: EnterpriseCreateSchema,
 ) -> JSONResponse:
     result = await EnterpriseService(auth, db).create(data=data, redis=redis)
-    return SuccessResponse(data=result, msg="开通租户成功")
+    response = SuccessResponse(data=result, msg="开通租户成功")
+    if result.admin_initial_password:
+        # 一次性初始密码：响应禁止缓存（评审 T-04）
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @EnterpriseRouter.get("/list", summary="查询企业租户", response_model=ResponseSchema[PageResultSchema[EnterpriseOutSchema]])
@@ -111,15 +124,40 @@ async def bind_enterprise_member_controller(
     return SuccessResponse(data=result, msg="绑定成员成功")
 
 
-@EnterpriseRouter.post("/members/{member_id}/disable", summary="停用租户成员", response_model=ResponseSchema[None])
+@EnterpriseRouter.post("/members/{member_id}/disable", summary="停用/冻结释放租户成员", response_model=ResponseSchema[None])
 async def disable_enterprise_member_controller(
     auth: Annotated[AuthSchema, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(db_getter)],
     redis: Annotated[Redis, Depends(redis_getter)],
     member_id: Annotated[int, Path(description="租户成员ID")],
+    data: MemberDisableSchema,
 ) -> JSONResponse:
-    await MemberService(auth, db).disable(member_id=member_id, redis=redis)
+    await MemberService(auth, db).disable(member_id=member_id, redis=redis, reason=data.reason)
     return SuccessResponse(msg="停用成员成功")
+
+
+@EnterpriseRouter.post("/members/{member_id}/reinstate", summary="受控复职原停用成员", response_model=ResponseSchema[MemberOutSchema])
+async def reinstate_enterprise_member_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
+    member_id: Annotated[int, Path(description="租户成员ID")],
+    data: MemberReinstateSchema,
+) -> JSONResponse:
+    result = await MemberService(auth, db).reinstate(member_id=member_id, reason=data.reason, redis=redis)
+    return SuccessResponse(data=result, msg="复职成员成功")
+
+
+@EnterpriseRouter.post("/{id}/owner/reinstate", summary="补设拥有者并解冻", response_model=ResponseSchema[MemberOutSchema])
+async def reinstate_enterprise_owner_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
+    id: Annotated[int, Path(description="企业租户ID")],
+    data: OwnerReinstateSchema,
+) -> JSONResponse:
+    result = await MemberService(auth, db).reinstate_owner(tenant_id=id, data=data, redis=redis)
+    return SuccessResponse(data=result, msg="补设拥有者并解冻成功")
 
 
 @EnterpriseRouter.post("/{id}/owner/transfer", summary="移交企业拥有者", response_model=ResponseSchema[OwnerTransferOutSchema])
@@ -130,6 +168,8 @@ async def transfer_enterprise_owner_controller(
     id: Annotated[int, Path(description="企业租户ID")],
     data: OwnerTransferSchema,
 ) -> JSONResponse:
+    # 高危操作密码复核（与登录共用 5 错锁 15 分钟账号级计数，评审 T-04）
+    await verify_transfer_password(db, redis, operator_user_id=auth.user.id, password=data.password)
     result = await MemberService(auth, db).transfer(tenant_id=id, target_member_id=data.target_member_id, reason=data.reason, redis=redis)
     return SuccessResponse(data=result, msg="所有权移交成功")
 

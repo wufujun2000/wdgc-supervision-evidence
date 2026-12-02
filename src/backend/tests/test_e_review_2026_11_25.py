@@ -22,7 +22,9 @@ pytest_plugins = ["test_tenant_platform_api", "test_tenant_isolation"]
 
 
 def _bind(client: TestClient, headers: dict, tenant_id: int, user_id: int) -> dict:
-    resp = client.post(f"/platform/enterprise/{tenant_id}/members", json={"user_id": user_id}, headers=headers)
+    resp = client.post(
+        f"/platform/enterprise/{tenant_id}/members", json={"user_id": user_id, "reason": "评审用例补绑"}, headers=headers
+    )
     assert resp.status_code < 300, resp.text
     return resp.json()["data"]
 
@@ -59,24 +61,34 @@ def _post_import(client: TestClient, headers: dict, content: bytes):
 # ── C1 冻结租户缺省解析 ──────────────────────────────────────────
 class TestC1FrozenDefaultResolution:
     def test_first_tenant_frozen_still_reaches_active_tenant(self, test_client: TestClient, auth_headers: dict) -> None:
-        """首租户冻结时，缺省 X-Tenant-Id 仍解析到正常租户（登录快照与请求认证同口径）。"""
+        """DEC-002 单企业口径：原租户（已冻结＋成员已停用释放）不影响新企业缺省解析。"""
         uid, username, password = _mk_user(test_client, auth_headers)
-        ent_a = _provision(test_client, auth_headers, admin_user_id=uid)  # 首租户（最早成员，Owner）
-        ent_b = _provision(test_client, auth_headers)
-        _bind(test_client, auth_headers, ent_b["id"], uid)  # 后加入的正常租户
+        ent_a = _provision(test_client, auth_headers)
+        _bind(test_client, auth_headers, ent_a["id"], uid)  # 先入职工龄最早的租户
+        member_a = next(
+            m for m in test_client.get(f"/platform/enterprise/{ent_a['id']}/members", headers=auth_headers).json()["data"]
+            if m["user_id"] == uid
+        )
+        # 在职单企业：须先停用释放（历史留档）才能加入第二家
+        assert test_client.post(
+            f"/platform/enterprise/members/{member_a['id']}/disable",
+            json={"reason": "跳槽释放", "confirm": True},
+            headers=auth_headers,
+        ).json()["success"] is True
+        ent_b = _provision(test_client, auth_headers, admin_user_id=uid)  # 新企业 Owner
         _freeze(test_client, auth_headers, ent_a["id"])
 
         headers = _login(test_client, username, password)
-        # 登录快照经 get_first_active_member 也优先未冻结租户
+        # 登录快照经 get_first_active_member 解析到唯一在职租户
         assert _snapshot(_token(headers))["tenant_id"] == ent_b["id"]
         info = test_client.get("/system/user/current/info", headers=headers)
         assert info.status_code == 200, info.text
         assert info.json()["data"]["tenant_id"] == ent_b["id"]
         assert test_client.get("/tenant/members/list", headers=headers).status_code == 200
-        # 显式选择冻结租户仍按 H-02 拦截（语义不变）
+        # 显式选择已停用成员关系（且冻结）的租户：非有效成员 403
         assert (
             test_client.get("/system/user/current/info", headers={**headers, "X-Tenant-Id": str(ent_a["id"])}).status_code
-            == 401
+            == 403
         )
 
     def test_all_tenants_frozen_blocked_and_purged(self, test_client: TestClient, auth_headers: dict) -> None:
@@ -108,7 +120,7 @@ class TestC1FrozenDefaultResolution:
         # 自查后兜底移交仍可用（冻结期间平台处置能力保留）
         resp = test_client.post(
             f"/platform/enterprise/{ent['id']}/owner/transfer",
-            json={"target_member_id": target["id"], "reason": "冻结兜底移交", "confirm": True},
+            json={"target_member_id": target["id"], "reason": "冻结兜底移交", "confirm": True, "password": password},
             headers=headers,
         )
         assert resp.status_code < 300, resp.text

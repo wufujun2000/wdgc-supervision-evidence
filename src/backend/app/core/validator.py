@@ -1,7 +1,7 @@
 import re
 from datetime import UTC, date, datetime, time
-from zoneinfo import ZoneInfo
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, PlainSerializer, WithJsonSchema
 
@@ -11,6 +11,7 @@ from app.config.setting import settings
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.utils.password_util import PwdUtil
+
 
 # 自定义日期时间字符串类型
 def to_local_datetime(value: datetime | None) -> datetime | None:
@@ -211,19 +212,22 @@ def password_validator(
 
 
 def mobile_validator(value: str | None) -> str | None:
-    """手机号验证器。
+    """手机号验证器（规范化：去空白；空串归一为 None，保证唯一约束语义确定）。
 
     参数:
     - value (str | None): 手机号。
 
     返回:
-    - str | None: 验证后的手机号。
+    - str | None: 规范化并验证后的手机号；未提供时为 None。
 
     异常:
     - CustomException: 手机号格式无效时抛出。
     """
+    if value is None:
+        return None
+    value = value.strip()
     if not value:
-        return value
+        return None
 
     if len(value) != 11 or not value.isdigit():
         raise CustomException(code=RET.ERROR.code, msg="手机号格式不正确")

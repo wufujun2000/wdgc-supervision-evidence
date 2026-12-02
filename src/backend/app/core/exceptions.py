@@ -122,12 +122,15 @@ class CustomException(Exception):
         code: int = RET.EXCEPTION.code,
         data: Any | None = None,
         success: bool = False,
+        error_code: str | None = None,
     ) -> None:
         super().__init__(msg)
         self.code = code
         self.msg = msg
         self.data = data
         self.success = success
+        # 稳定机器错误码（app/common/error_codes.py）：前端分支依据，不随文案调整变化
+        self.error_code = error_code
         # 只读派生属性：HTTP 状态一律由 code 经映射表推导（构造器不再接受 status_code）
         self.status_code = resolve_http_status(code)
 
@@ -178,7 +181,7 @@ def handle_exception(app: FastAPI) -> None:
         )
         # 生产环境不外泄 data（可能含 SQL 字段、约束名等内部细节）
         expose_data = exc.data if settings.ENVIRONMENT != EnvironmentEnum.PROD else None
-        return ErrorResponse(msg=exc.msg, code=exc.code, status_code=exc.status_code, data=expose_data)
+        return ErrorResponse(msg=exc.msg, code=exc.code, status_code=exc.status_code, data=expose_data, error_code=exc.error_code)
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:

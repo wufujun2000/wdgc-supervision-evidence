@@ -1,7 +1,13 @@
-"""项目与项目任命服务（ADR-001）。
+"""项目与项目任命服务（ADR-001 / 评审 T-08）。
 
 项目角色只按项目任命生效：同一成员可在不同项目担任何职；
 SP 必须绑定危大类别，SZ/SA 禁止携带危大集合；卸任保留历史任命，不改写历史归属。
+
+T-08 基数与并发约束（专家联审定调）：
+- 每项目同一时刻最多 1 名在任 SZ（总监唯一责任制）；
+- 同一成员在同一项目同一时刻仅 1 条在任任命；
+- 任命/换任/卸任统一「项目行锁 → 成员行锁 → 锁后当前读复查」锁序，原子事务内
+  先卸任旧任命（保留角色/危大范围快照）再建立新任命；并发仅一成，重复请求幂等。
 """
 
 import uuid
@@ -9,15 +15,18 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common import error_codes
 from app.common.enums import RET
 from app.core.base_crud import TenantCRUDBase
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
+from app.core.tenant_context import TenantRequestContext
 from app.core.tenant_permission import HAZARD_CODES, require_permission, require_project_role
 from app.modules.platform.member.crud import MemberIsolatedCRUD
+from app.modules.platform.member.service import for_update_suffix, lock_member_for_update, write_identity_audit
 
 from .model import BizProjectMemberHazardModel, BizProjectMemberModel, BizProjectModel
-from .schema import ProjectAssignSchema, ProjectCreateSchema, ProjectMemberOutSchema, ProjectOutSchema
+from .schema import ProjectAssignSchema, ProjectCreateSchema, ProjectMemberOutSchema, ProjectOutSchema, ProjectReplaceSchema
 
 
 class ProjectCRUD(TenantCRUDBase[BizProjectModel, ProjectCreateSchema, ProjectCreateSchema]):
@@ -76,17 +85,71 @@ class TenantProjectService:
             out.name = member.user.name
         return out
 
-    async def assign(self, project_id: int, data: ProjectAssignSchema) -> ProjectMemberOutSchema:
-        await require_permission(self.db, "project_member_assign")
-        await ProjectCRUD(self.auth, self.db).get_or_404(id=project_id, msg="项目不存在")
-        member = await MemberIsolatedCRUD(self.auth, self.db).get_or_404(id=data.member_id, msg="成员不存在")
-        if member.status != 0:
-            raise CustomException(msg="停用成员不能被任命项目角色", code=RET.FORBIDDEN.code)
-        if await ProjectMemberCRUD(self.auth, self.db).get(project_id=project_id, member_id=data.member_id):
-            raise CustomException(msg="该成员在本项目已有任命", code=RET.CONFLICT.code)
+    async def _lock_project(self, project_id: int):
+        """项目行锁＋锁后当前读（T-08 锁序第一环）：串行化本项目全部任命变更。"""
+        from sqlalchemy import text
 
-        hazard_codes = list(dict.fromkeys(data.hazard_codes))
-        if data.role_code == "SP":
+        tenant_id = TenantRequestContext.require_tenant_id()
+        await self.db.execute(
+            text("UPDATE biz_project SET status = status WHERE id = :id AND tenant_id = :tid"),
+            {"id": project_id, "tid": tenant_id},
+        )
+        row = (
+            await self.db.execute(
+                text(
+                    "SELECT id, tenant_id, status FROM biz_project"
+                    f" WHERE id = :id AND tenant_id = :tid AND is_deleted = FALSE{for_update_suffix(self.db)}"
+                ),
+                {"id": project_id, "tid": tenant_id},
+            )
+        ).mappings().first()
+        if not row:
+            raise CustomException(msg="项目不存在", code=RET.NOT_FOUND.code)
+        return row
+
+    async def _active_appointments(self, project_id: int, *, member_id: int | None = None, role_code: str | None = None):
+        """锁后当前读：本项目在任任命（可按成员/角色过滤）。"""
+        from sqlalchemy import text
+
+        tenant_id = TenantRequestContext.require_tenant_id()
+        clauses = ""
+        params: dict = {"pid": project_id, "tid": tenant_id}
+        if member_id is not None:
+            clauses += " AND member_id = :mid"
+            params["mid"] = member_id
+        if role_code is not None:
+            clauses += " AND role_code = :role"
+            params["role"] = role_code
+        rows = (
+            await self.db.execute(
+                text(
+                    "SELECT id, member_id, role_code FROM biz_project_member"
+                    " WHERE project_id = :pid AND tenant_id = :tid AND status = 0 AND is_deleted = FALSE"
+                    f"{clauses} ORDER BY id{for_update_suffix(self.db)}"
+                ),
+                params,
+            )
+        ).mappings().all()
+        return rows
+
+    async def _hazard_codes_of(self, appointment_id: int) -> list[str]:
+        return list(
+            (
+                await self.db.execute(
+                    select(BizProjectMemberHazardModel.hazard_code).where(
+                        BizProjectMemberHazardModel.project_member_id == appointment_id,
+                        BizProjectMemberHazardModel.is_deleted == False,  # noqa: E712
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    @staticmethod
+    def _validate_role_hazards(role_code: str, hazard_codes: list[str]) -> list[str]:
+        hazard_codes = list(dict.fromkeys(hazard_codes))
+        if role_code == "SP":
             if not hazard_codes:
                 raise CustomException(msg="专监(SP)必须绑定至少一个危大类别", code=RET.FORBIDDEN.code)
             invalid = [code for code in hazard_codes if code not in HAZARD_CODES]
@@ -94,14 +157,131 @@ class TenantProjectService:
                 raise CustomException(msg=f"危大类别编码无效: {invalid}", code=RET.FORBIDDEN.code)
         elif hazard_codes:
             raise CustomException(msg="总监(SZ)/监理员(SA)不绑定危大类别集合", code=RET.FORBIDDEN.code)
+        return hazard_codes
 
+    async def _create_appointment(self, project_id: int, member_id: int, role_code: str, hazard_codes: list[str]) -> int:
         appointment = await ProjectMemberCRUD(self.auth, self.db).create(
-            data={"project_id": project_id, "member_id": data.member_id, "role_code": data.role_code, "status": 0}
+            data={"project_id": project_id, "member_id": member_id, "role_code": role_code, "status": 0}
         )
         for code in hazard_codes:
             self.db.add(BizProjectMemberHazardModel(tenant_id=appointment.tenant_id, project_member_id=appointment.id, hazard_code=code))
         await self.db.flush()
-        out = await self._member_out(appointment)
+        return appointment.id
+
+    async def assign(self, project_id: int, data: ProjectAssignSchema) -> ProjectMemberOutSchema:
+        """任命项目成员（T-08）：项目行锁串行化；幂等重复任命返回现状；冲突 409。"""
+        await require_permission(self.db, "project_member_assign")
+        project = await self._lock_project(project_id)
+        tenant_id = project["tenant_id"]
+        # 锁序第二环：成员行锁＋锁后复查成员/账号状态（任命与成员停用并发安全）
+        member = await lock_member_for_update(self.db, data.member_id, tenant_id)
+        if not member or member["is_deleted"]:
+            raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
+        if member["status"] != 0 or member["user_status"] != 0:
+            raise CustomException(msg="停用成员不能被任命项目角色", code=RET.FORBIDDEN.code)
+        hazard_codes = self._validate_role_hazards(data.role_code, data.hazard_codes)
+
+        existing = await self._active_appointments(project_id, member_id=data.member_id)
+        if existing:
+            current = existing[0]
+            same = current["role_code"] == data.role_code and (
+                data.role_code != "SP" or sorted(await self._hazard_codes_of(current["id"])) == sorted(hazard_codes)
+            )
+            if same:
+                # 幂等：同成员同项目同角色（SP 含相同危大集合）重复提交返回现状，不重复建行
+                out = await self._member_out(await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=current["id"]))
+                await self.db.commit()
+                return out
+            raise CustomException(
+                msg="该成员在本项目已有有效任命，请先卸任或使用换任/调岗",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.PROJECT_APPOINTMENT_ACTIVE_EXISTS,
+            )
+        if data.role_code == "SZ" and await self._active_appointments(project_id, role_code="SZ"):
+            raise CustomException(
+                msg="本项目已有在任总监，请使用换任操作变更总监",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.PROJECT_SZ_ALREADY_ACTIVE,
+            )
+
+        appointment_id = await self._create_appointment(project_id, data.member_id, data.role_code, hazard_codes)
+        out = await self._member_out(await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=appointment_id))
+        await self.db.commit()
+        return out
+
+    async def replace_assignment(self, project_id: int, data: ProjectReplaceSchema) -> ProjectMemberOutSchema:
+        """换任/调岗（T-08 原子状态流）：先卸任旧任命（留快照）→ 建立新任命 → 审计。
+
+        覆盖：总监换任（他人接任 SZ）、同项目角色调岗（如专监升总监）、卸任后再任命。
+        同一事务内锁定项目与成员，历史任命行与危大范围快照不改写。
+        """
+        from sqlalchemy import text
+
+        await require_permission(self.db, "project_member_assign")
+        project = await self._lock_project(project_id)
+        tenant_id = project["tenant_id"]
+        member = await lock_member_for_update(self.db, data.member_id, tenant_id)
+        if not member or member["is_deleted"]:
+            raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
+        if member["status"] != 0 or member["user_status"] != 0:
+            raise CustomException(msg="停用成员不能被任命项目角色", code=RET.FORBIDDEN.code)
+        hazard_codes = self._validate_role_hazards(data.role_code, data.hazard_codes)
+
+        retired: list[dict] = []
+        own_active = await self._active_appointments(project_id, member_id=data.member_id)
+        if own_active:
+            current = own_active[0]
+            same = current["role_code"] == data.role_code and (
+                data.role_code != "SP" or sorted(await self._hazard_codes_of(current["id"])) == sorted(hazard_codes)
+            )
+            # 幂等：目标状态已达成。SZ 需确认本项目除本人外无其他在任总监
+            # （查询会包含本人，不能只看「有 SZ」就判定需要换任）。
+            if same:
+                if data.role_code != "SZ":
+                    out = await self._member_out(await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=current["id"]))
+                    await self.db.commit()
+                    return out
+                other_sz = [
+                    row
+                    for row in await self._active_appointments(project_id, role_code="SZ")
+                    if row["member_id"] != data.member_id
+                ]
+                if not other_sz:
+                    out = await self._member_out(await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=current["id"]))
+                    await self.db.commit()
+                    return out
+            await self.db.execute(
+                text("UPDATE biz_project_member SET status = 1 WHERE id = :id AND status = 0"), {"id": current["id"]}
+            )
+            retired.append({"appointment_id": current["id"], "member_id": current["member_id"], "role_code": current["role_code"]})
+        if data.role_code == "SZ":
+            for row in await self._active_appointments(project_id, role_code="SZ"):
+                if row["member_id"] == data.member_id:
+                    continue
+                await self.db.execute(
+                    text("UPDATE biz_project_member SET status = 1 WHERE id = :id AND status = 0"), {"id": row["id"]}
+                )
+                retired.append({"appointment_id": row["id"], "member_id": row["member_id"], "role_code": row["role_code"]})
+
+        appointment_id = await self._create_appointment(project_id, data.member_id, data.role_code, hazard_codes)
+        await write_identity_audit(
+            self.db,
+            event_type="appointment_replace",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=tenant_id,
+            member_id=data.member_id,
+            user_id=member["user_id"],
+            reason=data.reason,
+            detail={
+                "project_id": project_id,
+                "new_role_code": data.role_code,
+                "new_hazard_codes": hazard_codes,
+                "retired": retired,
+                "new_appointment_id": appointment_id,
+            },
+        )
+        out = await self._member_out(await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=appointment_id))
         await self.db.commit()
         return out
 
@@ -112,9 +292,15 @@ class TenantProjectService:
         return [await self._member_out(appointment) for appointment in appointments]
 
     async def disable_project_member(self, project_id: int, appointment_id: int) -> None:
+        """卸任（T-08）：项目行锁串行化；任命行保留历史快照，重复卸任幂等。"""
+        from sqlalchemy import text
+
         await require_permission(self.db, "project_member_assign")
+        await self._lock_project(project_id)
         appointment = await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=appointment_id, msg="任命不存在")
         if appointment.project_id != project_id:
             raise CustomException(msg="任命不属于当前项目", code=RET.NOT_FOUND.code)
-        await ProjectMemberCRUD(self.auth, self.db).update(id=appointment.id, data={"status": 1})
+        await self.db.execute(
+            text("UPDATE biz_project_member SET status = 1 WHERE id = :id AND status = 0"), {"id": appointment.id}
+        )
         await self.db.commit()

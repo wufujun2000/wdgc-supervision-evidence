@@ -32,3 +32,9 @@ class AdminPermissionUpdateSchema(BaseModel):
     """调整企业管理员权限（不超过操作者自身可转授范围）。"""
 
     permissions: list[str] = Field(..., min_length=0, description="可委托权限集合")
+
+
+class MemberReinstateSchema(BaseModel):
+    """离职回原企业复职（DEC-002：重新启用原停用成员，仅恢复普通成员身份）。"""
+
+    reason: str | None = Field(None, max_length=500, description="复职说明（选填，写入身份审计）")

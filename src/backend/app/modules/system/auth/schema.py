@@ -50,14 +50,21 @@ class WxLoginSchema(BaseModel):
     """微信小程序登录请求（code2Session）"""
 
     code: str = Field(..., min_length=1, description="uni.login 返回的临时登录凭证 code")
-    nickname: str | None = Field(default=None, max_length=64, description="用户昵称（来自 getUserProfile，可选）")
-    avatar: str | None = Field(default=None, max_length=512, description="头像 URL（可选）")
 
 
 class WxPhoneLoginSchema(BaseModel):
-    """微信小程序手机号登录请求"""
+    """微信小程序手机号登录请求（一期选项 A：须同时提供 login_code 核验 openid 已完成账密绑定）。"""
 
     code: str = Field(..., min_length=1, description="getPhoneNumber 回调返回的动态令牌 code")
+    login_code: str = Field(..., min_length=1, description="uni.login 返回的临时登录凭证 code（一期须核验当前微信 openid 已完成账密绑定）")
+
+
+class WxBindSchema(BaseModel):
+    """微信 openid 绑定请求（评审 T-03：账号密码复核后建立双向唯一绑定）。"""
+
+    code: str = Field(..., min_length=1, description="uni.login 返回的临时登录凭证 code")
+    username: str = Field(..., min_length=1, max_length=64, description="登录账号")
+    password: str = Field(..., min_length=1, max_length=128, description="登录密码（复核用，绝不入日志）")
 
 
 class WxQrCodeSchema(BaseModel):

@@ -11,7 +11,7 @@ from redis.asyncio.client import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.enums import EnvironmentEnum, RedisInitKeyConfig
+from app.common.enums import RET, EnvironmentEnum, RedisInitKeyConfig
 from app.config.setting import settings
 from app.core.base_schema import AuthSchema, JWTOutSchema, JWTPayloadSchema
 from app.core.database import async_db_session
@@ -138,6 +138,104 @@ async def _write_login_log(
         return None
 
 
+# =================================================== #
+# 账号级防暴破（评审 T-04）：登录 / 高危移交密码复核 / 微信绑定共用同一计数
+# =================================================== #
+
+_PWD_FAIL_KEY = "pwd_fail"  # pwd_fail:{username} → 连续失败计数
+_PWD_LOCK_KEY = "pwd_lock"  # pwd_lock:{username} → 锁标记（TTL=锁定时长）
+
+
+async def check_password_lock(redis: Redis, username: str) -> None:
+    """账号级锁定检查：连续 5 错锁 15 分钟内一切密码校验 fail closed（429）。"""
+    from app.common import error_codes
+
+    locked = await RedisCURD(redis).get(f"{_PWD_LOCK_KEY}:{username}")
+    if locked is not None:
+        raise CustomException(
+            msg="连续密码错误次数过多，账号已临时锁定，请 15 分钟后再试或联系平台超级管理员重置",
+            code=RET.TOO_MANY_REQUESTS.code,
+            error_code=error_codes.PASSWORD_ATTEMPTS_LOCKED,
+        )
+
+
+async def register_password_failure(redis: Redis, username: str) -> None:
+    """登记一次密码失败；达到阈值即锁定账号（锁定期满自动解除，超管受控重置可提前解除）。"""
+    crud = RedisCURD(redis)
+    fail_key = f"{_PWD_FAIL_KEY}:{username}"
+    raw = await crud.get(fail_key)
+    if isinstance(raw, bytes):
+        raw = raw.decode()
+    try:
+        count = int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        count = 0
+    count += 1
+    if count >= settings.PASSWORD_FAIL_LOCK_THRESHOLD:
+        await crud.set(key=f"{_PWD_LOCK_KEY}:{username}", value="1", expire=settings.PASSWORD_FAIL_LOCK_SECONDS)
+        await crud.delete(fail_key)
+        logger.warning(f"账号连续密码错误达到阈值，已锁定 {settings.PASSWORD_FAIL_LOCK_SECONDS}s: username={username}")
+        return
+    # 计数窗口与锁定时长一致：窗口内连续失败才累计
+    await crud.set(key=fail_key, value=str(count), expire=settings.PASSWORD_FAIL_LOCK_SECONDS)
+
+
+async def clear_password_failures(redis: Redis, username: str) -> None:
+    """清除失败计数与锁（登录成功 / 平台超管受控重置密码后解除锁定）。"""
+    await RedisCURD(redis).delete(f"{_PWD_FAIL_KEY}:{username}", f"{_PWD_LOCK_KEY}:{username}")
+
+
+async def verify_operator_password(db: AsyncSession, redis: Redis, *, user_id: int, password: str) -> UserModel:
+    """高危操作密码复核（所有权移交等）：与登录共用账号级 5 错锁 15 分钟计数。
+
+    明文密码绝不入日志/审计；锁定期内即使密码正确也拒绝（fail closed）。
+    """
+    from app.common import error_codes
+
+    user = await UserCRUD(AuthSchema(), db).get(id=user_id)
+    if not user or user.is_deleted:
+        raise CustomException(msg="操作者账号不存在", code=RET.UNAUTHORIZED.code)
+    await check_password_lock(redis, user.username)
+    if not await PwdUtil.averify_password(plain_password=password, password_hash=user.password):
+        await register_password_failure(redis, user.username)
+        raise CustomException(
+            msg="密码复核失败",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PASSWORD_REVERIFY_FAILED,
+        )
+    await clear_password_failures(redis, user.username)
+    return user
+
+
+def resolve_token_client(login_type: str | None) -> str:
+    """登录类型 → 端标识（pc/mp）：决定按端 Token 配置（评审 T-04）。"""
+    raw = (login_type or "").lower()
+    if raw.startswith("wx_mini") or raw in {"mp", "mobile", "app"} or "移动" in (login_type or ""):
+        return "mp"
+    return "pc"
+
+
+def token_profile(client: str) -> tuple[int, int, int]:
+    """端 → (access 秒, refresh 滑动空闲窗口秒, 会话绝对上限秒)。"""
+    if client == "mp":
+        return (
+            settings.MP_ACCESS_TOKEN_EXPIRE_SECONDS,
+            settings.MP_REFRESH_TOKEN_EXPIRE_SECONDS,
+            settings.MP_SESSION_MAX_LIFETIME_SECONDS,
+        )
+    if client == "pc":
+        return (
+            settings.PC_ACCESS_TOKEN_EXPIRE_SECONDS,
+            settings.PC_REFRESH_TOKEN_EXPIRE_SECONDS,
+            settings.PC_SESSION_MAX_LIFETIME_SECONDS,
+        )
+    return (
+        settings.ACCESS_TOKEN_EXPIRE_SECONDS,
+        settings.REFRESH_TOKEN_EXPIRE_SECONDS,
+        settings.SESSION_MAX_LIFETIME_SECONDS,
+    )
+
+
 class LoginService:
     """登录认证服务"""
 
@@ -237,7 +335,11 @@ class LoginService:
             )
             raise CustomException(msg="用户不存在")
 
+        # 账号级防暴破：锁定期内一切密码校验 fail closed（评审 T-04）
+        await check_password_lock(redis, user.username)
+
         if not await PwdUtil.averify_password(plain_password=login_form.password, password_hash=user.password):
+            await register_password_failure(redis, user.username)
             await _write_login_log(
                 username=_login_username,
                 status=2,
@@ -260,21 +362,10 @@ class LoginService:
             )
             raise CustomException(msg="用户已被停用")
 
-        user = await UserCRUD(auth, db).update_last_login(id=user.id)
-        if not user:
-            raise CustomException(msg="用户不存在")
         if not login_form.login_type:
             raise CustomException(msg="登录类型不能为空")
-
-        token = await cls.create_token(
-            request=request,
-            redis=redis,
-            user=user,
-            login_type=login_form.login_type,
-            login_location=login_location,
-            db=db,
-        )
-
+        # 先写登录日志（独立会话），再改 last_login/渐进再哈希：
+        # 避免请求事务已持有写锁时另开事务写日志造成 SQLite/行锁互等（锁序：日志 → 业务写）。
         await _write_login_log(
             username=user.username,
             status=1,
@@ -285,13 +376,32 @@ class LoginService:
             msg="登录成功",
         )
 
+        await clear_password_failures(redis, user.username)
+        # 渐进迁移（评审 T-04）：存量低参数哈希在登录成功后按当前策略再哈希
+        if PwdUtil.needs_rehash(user.password):
+            user.password = await PwdUtil.ahash_password(password=login_form.password)
+            await db.flush()
+
+        user = await UserCRUD(auth, db).update_last_login(id=user.id)
+        if not user:
+            raise CustomException(msg="用户不存在")
+
+        token = await cls.create_token(
+            request=request,
+            redis=redis,
+            user=user,
+            login_type=login_form.login_type,
+            login_location=login_location,
+            db=db,
+        )
+
         return cls.build_login_out(token=token, user=user)
 
     @staticmethod
     async def prepare_user_for_login(db: AsyncSession, user: UserModel) -> UserModel:
         """登录前可用性校验并刷新最后登录时间（微信小程序 / OAuth 自动注册登录共用）。"""
         if user.status == 1:
-            raise CustomException(msg="用户已被停用")
+            raise CustomException(msg="用户已被停用", code=RET.FORBIDDEN.code)
         refreshed = await UserCRUD(AuthSchema(), db).update_last_login(id=user.id)
         if not refreshed:
             raise CustomException(msg="用户不存在")
@@ -306,6 +416,7 @@ class LoginService:
             "name": user.name,
             "avatar": user.avatar,
             "is_superuser": user.is_superuser,
+            "must_change_password": bool(getattr(user, "pwd_must_change", False)),
         }
         if with_mobile:
             user_info["mobile"] = user.mobile
@@ -393,10 +504,38 @@ class LoginService:
         if login_location is None:
             login_location = await IpLocalUtil.resolve_location(redis, request_ip)
 
-        access_expires = timedelta(seconds=settings.ACCESS_TOKEN_EXPIRE_SECONDS)
-        refresh_expires = timedelta(seconds=settings.REFRESH_TOKEN_EXPIRE_SECONDS)
+        # 按端 Token 配置（评审 T-04）：签发时固化端与 TTL 到会话快照，
+        # 滑动续期/绝对上限按会话内固化值执行（dependencies._authenticate）
+        client = resolve_token_client(login_type)
+        access_ttl, refresh_ttl, max_lifetime = token_profile(client)
+        access_expires = timedelta(seconds=access_ttl)
+        refresh_expires = timedelta(seconds=refresh_ttl)
 
         now = datetime.now()
+
+        # 无预加载角色的登录路径（微信 openid/手机号等）：显式查询角色与菜单，
+        # 避免 _collect_permissions 在异步会话中触发懒加载（MissingGreenlet）。
+        if db is not None and not user.is_superuser and "roles" not in user.__dict__:
+            from sqlalchemy.orm import selectinload
+            from sqlalchemy.orm.attributes import set_committed_value
+
+            from app.modules.system.role.model import RoleModel
+            from app.modules.system.user.model import UserRolesModel
+
+            roles = (
+                (
+                    await db.execute(
+                        select(RoleModel)
+                        .join(UserRolesModel, UserRolesModel.role_id == RoleModel.id)
+                        .where(UserRolesModel.user_id == user.id, RoleModel.is_deleted == False)  # noqa: E712
+                        .options(selectinload(RoleModel.menus))
+                    )
+                )
+                .scalars()
+                .unique()
+                .all()
+            )
+            set_committed_value(user, "roles", list(roles))
 
         permissions, menu_ids = LoginService._collect_permissions(user)
 
@@ -422,13 +561,17 @@ class LoginService:
         )
         # 会话创建时间（UTC）：滑动续期的绝对存活上限判据，见 dependencies._authenticate
         session_dict["created_at"] = datetime.now(UTC).isoformat()
+        session_dict["client"] = client
+        session_dict["access_ttl"] = access_ttl
+        session_dict["refresh_ttl"] = refresh_ttl
+        session_dict["max_lifetime"] = max_lifetime
         session_info = json.dumps(session_dict, default=str)
 
         # 会话信息存 Redis（完整 JSON），JWT sub 仅含 session_id
         await RedisCURD(redis).set(
             key=f"{RedisInitKeyConfig.USER_SESSION.key}:{session_id}",
             value=session_info,
-            expire=int(refresh_expires.total_seconds()),
+            expire=refresh_ttl,
         )
 
         access_token = create_access_token(
@@ -511,15 +654,47 @@ class LoginService:
         if user.status == 1:
             raise CustomException(msg="用户已被停用")
 
-        access_expires = timedelta(seconds=settings.ACCESS_TOKEN_EXPIRE_SECONDS)
-        refresh_expires = timedelta(seconds=settings.REFRESH_TOKEN_EXPIRE_SECONDS)
+        # 按会话签发时固化的端配置续期（评审 T-04）；存量会话无固化值时回退全局配置
+        session_data = json.loads(session_info)
+        access_ttl = int(session_data.get("access_ttl") or settings.ACCESS_TOKEN_EXPIRE_SECONDS)
+        refresh_ttl = int(session_data.get("refresh_ttl") or settings.REFRESH_TOKEN_EXPIRE_SECONDS)
+        max_lifetime = int(session_data.get("max_lifetime") or settings.SESSION_MAX_LIFETIME_SECONDS)
         now = datetime.now()
 
-        # 延长会话信息 Redis TTL
-        await RedisCURD(redis).expire(
+        # 绝对最长会话：refresh 轮换只延长滑动空闲窗口，不能突破签发时固化的总存活上限
+        age = 0.0
+        created_at = session_data.get("created_at")
+        created_at_missing = not created_at
+        if created_at:
+            try:
+                age = (datetime.now(UTC) - datetime.fromisoformat(str(created_at))).total_seconds()
+            except ValueError:
+                age = float(max_lifetime)
+        if age >= max_lifetime:
+            await crud.delete(
+                session_key,
+                refresh_key,
+                f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}",
+            )
+            raise CustomException(msg="会话超过最大存活时长，请重新登录", code=RET.UNAUTHORIZED.code)
+        remaining = max(1, int(max_lifetime - age))
+        access_ttl = min(access_ttl, remaining)
+        refresh_ttl = min(refresh_ttl, remaining)
+        access_expires = timedelta(seconds=access_ttl)
+        refresh_expires = timedelta(seconds=refresh_ttl)
+
+        # 延长会话信息 Redis TTL；缺 created_at 的存量会话补写起点并持久化
+        await crud.expire(
             key=f"{RedisInitKeyConfig.USER_SESSION.key}:{session_id}",
-            expire=int(refresh_expires.total_seconds()),
+            expire=refresh_ttl,
         )
+        if created_at_missing:
+            session_data["created_at"] = datetime.now(UTC).isoformat()
+            await crud.set(
+                key=session_key,
+                value=json.dumps(session_data, ensure_ascii=False, default=str),
+                expire=refresh_ttl,
+            )
 
         access_token = create_access_token(
             payload=JWTPayloadSchema(

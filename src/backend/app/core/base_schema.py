@@ -1,4 +1,5 @@
 import json
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -107,6 +108,7 @@ class JWTPayloadSchema(BaseModel):
     sub: str = Field(..., description="用户登录信息")
     is_refresh: bool = Field(default=False, description="是否刷新token")
     exp: datetime | int = Field(..., description="过期时间")
+    jti: str = Field(default_factory=lambda: uuid.uuid4().hex, description="令牌唯一标识（防同秒刷新与旧令牌比特碰撞）")
 
     @model_validator(mode="after")
     def validate_fields(self):
