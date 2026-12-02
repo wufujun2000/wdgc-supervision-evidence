@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | :--- | :--- |
 | 状态 | **结构设计完成；生产配置实例尚未创建** |
-| 编制日期 | 2026-11-29 |
+| 编制日期 | 2026-11-29（2026-12-02 适配 `main` `2a6fb39`） |
 | 适用环境 | 开发测试（`dev`）与未来生产（`prod`） |
 | 适用范围 | 后端、MySQL、Redis、开发测试 compose、前端公开构建配置及秘密注入边界 |
 | 上位规范 | `docs/03-architecture/environment-isolation-and-production-initialization.md` |
@@ -133,8 +133,11 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 | :--- | :--- | :--- |
 | `SECRET_KEY` | **秘密** | 两环境独立生成和注入，禁止共享或提交 |
 | `ALGORITHM`、`TOKEN_TYPE` | 非秘密 | 采用受控统一配置 |
-| `ACCESS_TOKEN_EXPIRE_SECONDS`、`REFRESH_TOKEN_EXPIRE_SECONDS`、`TOKEN_SLIDING_EXPIRE`、`SESSION_MAX_LIFETIME_SECONDS` | 非秘密，影响安全策略 | 按产品与技术共同确认的安全基线配置 |
-| `LOGIN_RATE_LIMIT_WINDOW_SECONDS`、`LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | 非秘密，影响防暴力破解 | 生产显式核验 |
+| `ACCESS_TOKEN_EXPIRE_SECONDS`、`REFRESH_TOKEN_EXPIRE_SECONDS`、`TOKEN_SLIDING_EXPIRE`、`SESSION_MAX_LIFETIME_SECONDS` | 非秘密，影响安全策略 | 未识别端时的兜底会话配置；按产品与技术共同确认的安全基线配置 |
+| `PC_ACCESS_TOKEN_EXPIRE_SECONDS`、`PC_REFRESH_TOKEN_EXPIRE_SECONDS`、`PC_SESSION_MAX_LIFETIME_SECONDS` | 非秘密，影响安全策略 | PC 端 Token 与绝对会话上限策略（2h / 7d / 7d，T-04 固化写入会话快照） |
+| `MP_ACCESS_TOKEN_EXPIRE_SECONDS`、`MP_REFRESH_TOKEN_EXPIRE_SECONDS`、`MP_SESSION_MAX_LIFETIME_SECONDS` | 非秘密，影响安全策略 | 移动端/小程序 Token 与绝对会话上限策略（2h / 14d / 30d，T-04 固化写入会话快照） |
+| `LOGIN_RATE_LIMIT_WINDOW_SECONDS`、`LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | 非秘密，影响防暴力破解 | IP 维度限流（覆盖账密登录、`wx-bind`、`wx-login`、`wx-phone-login`），生产显式核验 |
+| `PASSWORD_FAIL_LOCK_THRESHOLD`、`PASSWORD_FAIL_LOCK_SECONDS` | 非秘密，影响防暴力破解 | 账号级连续密码错次锁定策略（5 错锁 15 分钟，登录/高危复核/`wx-bind` 共用） |
 | `DATA_ENCRYPTION_KEY`、`DATA_ENCRYPTION_OLD_KEYS` | **秘密** | 独立保管；旧键仅用于受控轮换，不得复制开发密钥到生产 |
 | `PROD_CORS_ORIGINS`、`CORS_STRICT_STARTUP`、`ALLOW_METHODS`、`ALLOW_HEADERS`、`ALLOW_CREDENTIALS`、`CORS_EXPOSE_HEADERS` | 非秘密，影响浏览器安全边界 | 生产严格收敛，禁止宽松占位值进入生产 |
 | `ALLOWED_HOSTS`、`ALLOW_LOCALHOST_HOSTS`、`LOCALHOST_HOSTS` | 非秘密，影响 Host 校验 | 生产仅允许受控域名和必要回环地址 |
@@ -174,7 +177,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 | `OAUTH_GITHUB_CLIENT_SECRET`、`OAUTH_GITEE_CLIENT_SECRET`、`OAUTH_WECHAT_OPEN_APP_SECRET`、`OAUTH_QQ_APP_SECRET` | **秘密** | 两环境独立注入，禁止提交 |
 | `OAUTH_STATE_TTL`、`WX_MINI_ACCESS_TOKEN_CACHE_TTL`、`HTTPX_DEFAULT_TIMEOUT` | 非秘密 | 按安全与可用性基线配置 |
 | `WX_MINI_APP_ID` | 公开应用标识 | 使用对应环境的小程序应用，不与秘密混同 |
-| `WX_MINI_APP_SECRET` | **秘密** | 只允许后端秘密注入；生产前同时完成 C4 门禁 |
+| `WX_MINI_APP_SECRET` | **秘密** | 只允许后端秘密注入；后端 C4 选项 A 防护已合入 `main`，生产前须完成小程序前端 `login_code` 联调门禁 |
 | `OPENAI_MODEL`、`OPENAI_BASE_URL` | 非秘密模型与端点配置 | 分环境配置，私有地址按环境管理 |
 | `OPENAI_API_KEY` | **秘密** | 两环境独立注入，禁止进入前端或 Git |
 
@@ -184,7 +187,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 | :--- | :--- | :--- |
 | `TIMEZONE` | 非秘密 | 全环境统一，避免审计时间语义漂移 |
 | `OPERATION_RECORD_METHOD`、`GZIP_MIN_SIZE`、`GZIP_COMPRESS_LEVEL` | 非秘密 | 按性能与审计基线配置 |
-| `UPLOAD_FILE_PATH`、`UPLOAD_MACHINE` | 非秘密部署参数 | 按实际存储拓扑配置；不在本设计中提前决定 B1/存储契约 |
+| `UPLOAD_FILE_PATH`、`UPLOAD_MACHINE` | 非秘密部署参数 | 按实际存储拓扑配置（ADR-002 已定案对象级留存/目录契约，生产对象存储服务选型与桶配置另行评审） |
 | `ALLOWED_EXTENSIONS`、`MAX_FILE_SIZE` | 非秘密，影响安全与资源限制 | 生产显式核验 |
 
 ## 7. 前端与小程序配置边界
@@ -302,8 +305,8 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - 生产 MySQL、Redis、账号、配置和部署清单均未创建。
 - `.env.example` 未在本次任务中读取或改写，后续需单独审计其无秘密模板完整性。
 - 前端既有环境文件未读取、未修改、未提交。
-- 数据盘点脚本 `scripts/data_inventory.py` 与测试库重置脚本 `scripts/reset_test_data.py` 已实现（均仅虚构数据验证，未连接真实库执行）；生产上线实施仍属后续任务。
-- D1/B1、`data_origin`、PRD 第 6 章、节点库、V/P 与存储契约不因本设计提前决定。
+- 数据盘点脚本 `scripts/data_inventory.py` 与测试库重置脚本 `scripts/reset_test_data.py` 已实现并适配 `2a6fb39`（均仅虚构数据与隔离 SQLite FK 测试验证，未连接真实库执行）；生产上线实施仍属后续任务。
+- D1/B1 契约与 B6 生成器已随 ADR-002 合入 `main`（`2a6fb39`），生产对象存储拓扑与 `data_origin` 来源标识仍不在本设计范围。
 
 ## 13. 设计验收标准
 

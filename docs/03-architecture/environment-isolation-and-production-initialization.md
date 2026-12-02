@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | :--- | :--- |
 | 状态 | **已确认的开发测试治理规范；生产环境尚未初始化** |
-| 编制日期 | 2026-11-29 |
+| 编制日期 | 2026-11-29（2026-12-02 适配 `main` `2a6fb39`） |
 | 适用范围 | 开发测试与生产环境的 MySQL、Redis、配置凭证、数据库迁移、系统种子、业务基线和测试数据 |
 | 适用工程 | `src/backend`、`deploy/dev`、后续生产部署配置 |
-| 关联基线 | DEC-001、DEC-002、ADR-001；D1/B1 未拍板事项不在本规范中预先决定 |
+| 关联基线 | DEC-001~DEC-004、ADR-001、ADR-002（Alembic 单头 `d0e1f2a3b4c5`）；当前 schema 仍无 `data_origin` 来源列，生产环境尚未初始化 |
 
 ## 1. 目的与边界
 
@@ -27,7 +27,7 @@
 4. **配置不晋升**：不得复制开发测试配置到生产后简单修改地址继续使用；生产配置必须独立建立。
 5. **生产从空库开始**：生产 MySQL 必须是全新空库，依次执行迁移、幂等系统种子和业务基线录入。
 6. **破坏性操作单独授权**：删库、清库、重置、删除或重建数据卷，均须取得用户当次明确许可。
-7. **未拍板事项不提前实现**：D1（D-1～D-6）、`data_origin` 及 PRD 第 6 章契约不因环境治理而提前变更。
+7. **契约与环境解耦**：`data_origin` 及业务基线录入路径遵循已拍板的 DEC-003/DEC-004 与 ADR-002，不因环境治理而私自修改业务表结构或 PRD 第 6 章契约。
 
 ## 3. 当前环境状态与命名约定
 
@@ -101,29 +101,29 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 | :--- | :--- | :--- | :--- |
 | 表结构与约束 | `src/backend/app/alembic/` 手写迁移链 | Git 晋升代码后执行 Alembic `upgrade head` | 从测试库反向复制表结构；依赖 dev 自动迁移生成生产表 |
 | 系统种子 | `src/backend/sql/*.json` 及迁移中的版本化种子 | 随 Git 版本晋升，通过幂等初始化写入 | 从测试库导出系统表再导入生产 |
-| 业务基线 | 管理端录入或经审核的来源数据 | 生产初始化后通过管理端录入，或按审核通过的来源导入流程写入 | 复制测试企业、测试项目或测试节点数据 |
+| 业务基线 | 管理端录入或经审核的来源数据（含 B1 `plat_node_baseline_version` / `plat_standard_node` 标准节点基线） | 生产初始化后通过管理端录入，或按审核通过的来源导入流程写入（如依据 `docs/04-baseline-data/standard_nodes_215_v20261130.json` 创建并发布正式基线版本） | 复制测试企业、测试项目、测试基线版本或测试节点数据 |
 | 运行时测试数据 | E2E、ADR、联调和人工测试产生 | **不得进入生产** | dump/import、复制表、复制数据卷、共享生产库 |
 | 环境配置与凭证 | 各环境独立配置 | 生产独立创建和保管 | 复制 `.env.dev`、复用测试密码或同步整套配置 |
 
-D1/B1 未拍板前，不为区分来源而自行增加 `data_origin` 字段或修改真实业务表结构。数据盘点应先通过只读分类统计完成。
+当前 schema 仍无 `data_origin` 来源标记字段，不为区分来源而擅自修改业务表结构。数据盘点先通过只读分类统计完成。
 
 ## 6. 开发测试数据盘点与重置边界
 
-### 6.1 数据盘点脚本（已实现；未连接真实库执行）
+### 6.1 数据盘点脚本（已实现并适配 `2a6fb39`；未连接真实库执行）
 
-脚本 `scripts/data_inventory.py` 已实现（配套聚焦测试 `src/backend/tests/test_data_inventory.py`，仅以虚构数据验证，未连接真实库执行正式盘点）。只读命令形式（仓库根目录，使用 backend venv 解释器）：`src/backend/.venv/bin/python scripts/data_inventory.py [--format json]`（默认 dev，仅聚合输出）。脚本满足：
+脚本 `scripts/data_inventory.py` 已实现并同步覆盖第一段身份闭环（`sys_user_wx_binding`，绝不读取 `openid`/`unionid`）与 B1 节点库 4 表（`plat_node_baseline_version`、`plat_standard_node`、`biz_tenant_node_ext`、`biz_project_baseline_lock`）；append-only 审计表 `plat_owner_transfer_audit` / `plat_identity_audit` 不纳入清理范围。配套聚焦测试 `src/backend/tests/test_data_inventory.py` 仅以虚构数据验证，未连接真实库执行正式盘点。只读命令形式（仓库根目录，使用 backend venv 解释器）：`src/backend/.venv/bin/python scripts/data_inventory.py [--format json]`（默认 dev，仅聚合输出）。脚本满足：
 
 1. 默认只读，仅执行必要的元数据与分类所需字段查询；仅在内存分类，不输出原始行；
-2. 按系统种子、业务基线、测试前缀分类统计；测试前缀至少覆盖既有 E2E/ADR 数据类别；
-3. 不输出密码、Token、个人信息明细或未脱敏业务数据；
+2. 按系统种子、业务基线、测试前缀分类统计；默认前缀 `E2E`/`ADR`/`R2`，其余前缀可由 `--test-prefix` 追加；
+3. 不输出密码、Token、个人信息明细、`openid` 或未脱敏业务数据；
 4. 连接现有数据库执行前须确认目标环境，防止误连生产；
 5. 盘点结果只用于治理决策，不自动删除或修复数据。
 
-### 6.2 测试库重置脚本（已实现 `scripts/reset_test_data.py`；从未执行）
+### 6.2 测试库重置脚本（已实现并适配 `2a6fb39`；从未执行）
 
-- 脚本已编写（配套聚焦测试 `src/backend/tests/test_reset_test_data.py`，仅以虚构数据验证）；**从未对真实库执行**。
-- 范围：仅删除被正面识别为测试数据的对象——默认 E2E/ADR/R2 及 `--test-prefix` 追加前缀命中的企业/用户、经 tenant_id 链归属测试企业的 biz_* 行、待删测试用户的角色关联；按依赖安全 子→父 顺序在单事务内执行，失败整体回滚。
-- 这不是整库清空：system_seed、business_baseline 与 unclassified（含未命中前缀的手工测试数据）一律保留；测试命名用户被非测试/未判定租户引用时跳过并计为冲突。
+- 脚本已编写并同步适配 15 步依赖安全的 子→父 删除顺序（配套聚焦测试 `src/backend/tests/test_reset_test_data.py`，仅以虚构数据与隔离 SQLite FK 测试验证）；**从未对真实库执行**。
+- 范围：仅删除被正面识别为测试数据的对象——默认 `E2E`/`ADR`/`R2` 及 `--test-prefix` 追加前缀命中的企业/用户/基线版本、经 `tenant_id` 链归属测试企业的 `biz_*` 行（含 `biz_project_baseline_lock`、`biz_tenant_node_ext`）、待删测试用户的角色关联与微信绑定（`sys_user_wx_binding`）、待删测试基线版本下的 `plat_standard_node`；按 15 步依赖安全 子→父 顺序在单事务内执行，失败整体回滚。
+- 这不是整库清空：`system_seed`、`business_baseline` 与 `unclassified`（含未命中前缀的手工测试数据）以及 append-only 审计表（`plat_owner_transfer_audit`、`plat_identity_audit`）一律保留；测试命名用户被非测试/未判定租户引用时跳过（`shared_user_skipped`），测试命名基线版本被非测试/未判定租户锁版本或扩展引用时跳过该版本及其标准节点（`shared_baseline_version_skipped`）。
 - 默认 dry-run 只输出聚合计数：`src/backend/.venv/bin/python scripts/reset_test_data.py`（仓库根目录，backend venv 解释器）；实际删除须同时 `--execute --confirm wdgc_supervision_test`；仅支持 dev，prod/staging/错误库名在连接前拒绝。
 - Redis 不在脚本范围内：DB2 键清理与 DB1 历史键处置均为单独决策（DB1 永不可由该脚本触碰）。
 - 编写脚本不等于授权运行；实际执行重置仍须取得用户当次明确许可；禁止以环境初始化为名执行 `docker compose down -v`、`docker system prune` 或未授权的数据卷删除。
@@ -148,7 +148,7 @@ D1/B1 未拍板前，不为区分来源而自行增加 `data_origin` 字段或�
 4. 通过生产管理端录入业务基线，或使用经过审核的来源导入流程；不得从测试库复制。
 5. 初始化生产 Redis。不得复制 DB 2 或其他测试编号中的键到生产。
 6. 使用生产配置启动服务，验证 MySQL、Redis、认证、权限、审计、备份恢复和健康检查。
-7. 小程序生产启用前，必须完成 C4 微信手机号碰撞接管防护。
+7. 小程序生产启用前，确认后端 C4 选项 A 防护已就绪（已随 `2a6fb39` 合入 `main`），并完成小程序前端 `wx-phone-login` `login_code` 传参适配与端到端联调回归。
 8. 按上线门禁完成技术及第三方复核，未通过不得开放真实业务使用。
 
 ### 7.3 初始化失败处理
@@ -167,7 +167,7 @@ D1/B1 未拍板前，不为区分来源而自行增加 `data_origin` 字段或�
 5. 禁止未经当次许可创建生产资源、删库、清库、重置或删除数据卷。
 6. 禁止在 Git、Markdown、测试日志、问题反馈或聊天中写入明文凭证。
 7. 禁止依赖 dev 自动迁移生成生产结构；生产结构以 Alembic 手写迁移为唯一事实来源。
-8. 禁止借环境治理提前开展 D1/B1、节点库、V/P 业务开发，或手写 PRD 第 6 章。
+8. 禁止借环境治理擅自修改业务表结构、未授权执行数据库清理，或手写破坏 B6 契约生成器的 PRD 第 6 章。
 
 ## 9. 验证清单
 
@@ -189,16 +189,17 @@ D1/B1 未拍板前，不为区分来源而自行增加 `data_origin` 字段或�
 - [ ] 业务基线仅来自管理端录入或审核来源导入。
 - [ ] 生产 Redis 拓扑已拍板，历史测试键未进入生产。
 - [ ] 未复制测试数据、测试配置或测试凭证。
-- [ ] C4、备份恢复、安全、权限、审计和第三方上线门禁通过。
+- [ ] C4（含小程序前端 `login_code` 联调适配）、备份恢复、安全、权限、审计和第三方上线门禁通过。
 
 ## 10. 当前未完成事项
 
-- 双环境完整配置结构和生产配置模板尚未设计。
-- 数据盘点脚本 `scripts/data_inventory.py` 已实现（仅虚构数据验证），尚未连接真实库执行正式盘点。
-- 测试库重置脚本 `scripts/reset_test_data.py` 已实现（默认 dry-run，仅正面识别测试数据；仅虚构数据验证），从未执行；实际执行须当次单独授权。
+- 双环境配置结构设计文档已落盘（`docs/03-architecture/dual-environment-configuration-design.md`），但生产配置模板与生产配置实例尚未创建。
+- 数据盘点脚本 `scripts/data_inventory.py` 已实现并适配 `2a6fb39` 新增表（仅虚构数据验证），尚未连接真实库执行正式盘点。
+- 测试库重置脚本 `scripts/reset_test_data.py` 已实现并适配 15 步外键删除顺序（默认 dry-run，仅虚构数据与 SQLite FK 测试验证），从未执行；实际执行须当次单独授权。
 - 生产 Redis 是否采用独立实例尚未拍板，DB 1 历史测试键未清理。
 - 生产 MySQL、生产配置、生产凭证和生产 Redis 均未创建。
-- `data_origin` 等来源标记继续等待 D1/B1 契约决策。
+- 当前业务表仍无 `data_origin` 等来源标记（如需引入须另行立项评审）。
+- 小程序前端 `src/mp-app/src/api/module_system/auth.ts` 尚待随小程序联调补充 `login_code`（对应 C4 选项 A 后端要求）。
 
 这些事项不得因本规范落盘而被描述为已经完成。
 
@@ -207,5 +208,8 @@ D1/B1 未拍板前，不为区分来源而自行增加 `data_origin` 字段或�
 - `docs/development-environment-setup.md`：开发测试工具链、容器与项目级隔离要求。
 - `src/backend/README.md`：当前本地配置、compose 启动命令和 MySQL/Redis 编号约定。
 - `docs/03-architecture/ADR-001-tenant-identity-and-authorization.md`：身份权限与租户隔离基线。
+- `docs/03-architecture/ADR-002-evidence-contract-and-node-library.md`：D1 新契约与 B1 节点库版本化基线。
 - 协同仓 `baseline/decisions/DEC-001-项目基础决议与统一开发口径.md`：一期边界、两段式 PRD 和 B6 契约红线。
 - 协同仓 `baseline/decisions/DEC-002-跨企业流转与唯一拥有者闭环规则.md`：身份流转与审计约束。
+- 协同仓 `baseline/decisions/DEC-003-课题组1130源文口径采信与D1留存补充决议.md`：215 条源文口径采信与选项 B 留存决议。
+- 协同仓 `baseline/decisions/DEC-004-D1新契约结构拍板与双00目录裁决.md`：D1 六项结构决策与双 00 目录裁决。

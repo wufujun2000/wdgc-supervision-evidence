@@ -15,31 +15,40 @@
 - 仅支持 dev：``--env`` 仅接受 dev；连接前校验库名/驱动，连接后核对
   ``SELECT DATABASE()``；prod/staging/错误库名一律在连接前拒绝。
 - 删除在**单个事务**内按依赖安全的 子→父 顺序执行，任一步失败整体回滚。
-  冲突守卫：测试命名用户若同时被非测试/未判定租户引用，跳过该用户并计入
-  冲突（其在测试租户内的成员行仍随租户链删除）。
+  冲突守卫：
+  1. 测试命名用户若同时被非测试/未判定租户引用，跳过该用户并计入
+     ``shared_user_skipped``（其在测试租户内的成员行仍随租户链删除）；
+  2. 测试命名基线版本若同时被非测试/未判定租户的 ``biz_project_baseline_lock``
+     或 ``biz_tenant_node_ext`` 引用，跳过该版本及其 ``plat_standard_node`` 并计入
+     ``shared_baseline_version_skipped``。
 - **Redis 有意不支持**：DB2 会话/缓存键清理与 DB1 历史键处置均为单独决策
   事项（DB1 永不可由本脚本触碰），本脚本不含任何 Redis 代码路径。
 - 复用 scripts/data_inventory.py 的分类事实与常量；模块导入与 ``--help``
   不加载环境文件、不连接数据库；错误输出经脱敏，不含密码/连接串/行级明细。
 
-删除范围（依赖安全的 子→父 顺序）
-==================================
-1. biz_project_member_hazard   (tenant_id ∈ 测试企业)
-2. biz_project_member          (tenant_id ∈ 测试企业)
-3. biz_project                 (tenant_id ∈ 测试企业)
-4. biz_tenant_admin_permission (tenant_id ∈ 测试企业)
-5. biz_tenant_admin            (tenant_id ∈ 测试企业)
-6. biz_tenant_owner            (tenant_id ∈ 测试企业)
-7. biz_tenant_member           (tenant_id ∈ 测试企业)
-8. sys_user_roles              (user_id ∈ 待删测试用户)
-9. sys_user                    (前缀命中且通过冲突守卫的测试用户；种子用户永不删除)
-10. plat_enterprise            (前缀命中的测试企业)
+删除范围（依赖安全的 子→父 顺序，15 步）
+=========================================
+1.  biz_project_baseline_lock   (tenant_id ∈ 测试企业)
+2.  biz_tenant_node_ext         (tenant_id ∈ 测试企业)
+3.  biz_project_member_hazard   (tenant_id ∈ 测试企业)
+4.  biz_project_member          (tenant_id ∈ 测试企业)
+5.  biz_project                 (tenant_id ∈ 测试企业)
+6.  biz_tenant_admin_permission (tenant_id ∈ 测试企业)
+7.  biz_tenant_admin            (tenant_id ∈ 测试企业)
+8.  biz_tenant_owner            (tenant_id ∈ 测试企业)
+9.  biz_tenant_member           (tenant_id ∈ 测试企业)
+10. sys_user_wx_binding         (user_id ∈ 待删测试用户)
+11. sys_user_roles              (user_id ∈ 待删测试用户)
+12. sys_user                    (前缀命中且通过冲突守卫的测试用户；种子用户永不删除)
+13. plat_enterprise             (前缀命中的测试企业)
+14. plat_standard_node          (version_id ∈ 待删测试基线版本)
+15. plat_node_baseline_version  (前缀命中且通过冲突守卫的测试基线版本)
 
 有意不删除（保留并计数）：测试命名的 sys_role/sys_menu/sys_param/sys_dict/
-sys_dept/sys_version 等系统行、plat_owner_transfer_audit 审计行（append-only
-且无 FK 约束）、日志表、仅经成员链归属但无前缀命中的用户（保留为未判定）、
-sys_user_positions/sys_notice_read 等用户关联（FK CASCADE/SET NULL 随用户删除
-由数据库处理）。Redis 见上。
+sys_dept/sys_version 等系统行、plat_owner_transfer_audit 与 plat_identity_audit
+审计行（append-only 且无 FK 约束）、日志表、仅经成员链归属但无前缀命中的用户
+（保留为未判定）、sys_user_positions/sys_notice_read 等用户关联（FK CASCADE/
+SET NULL 随用户删除由数据库处理）。Redis 见上。
 """
 
 from __future__ import annotations
@@ -75,10 +84,16 @@ DEV_DATABASE_NAME = inv.DEV_DATABASE_NAME
 InventoryError = inv.InventoryError
 _load_backend = inv._load_backend  # 复用后端延迟加载（仅真实执行路径调用）
 
-# 依赖安全的 子→父 删除顺序（依据模型 FK：hazard→project_member(CASCADE)、
-# project_member→project/member(RESTRICT)、admin_permission→admin(CASCADE)、
-# owner/admin→member(RESTRICT)、member→enterprise(RESTRICT)、user_roles→user(CASCADE)）
+# 依赖安全的 子→父 删除顺序（依据模型 FK：
+# baseline_lock→project/enterprise/baseline_version(RESTRICT)；
+# node_ext→enterprise/baseline_version(RESTRICT)；
+# hazard→project_member(CASCADE)；project_member→project/member(RESTRICT)；
+# admin_permission→admin(CASCADE)；owner/admin→member(RESTRICT)；
+# member→enterprise(RESTRICT)/user(CASCADE)；wx_binding/user_roles→user(CASCADE)；
+# standard_node→baseline_version(CASCADE)）
 DELETE_STEPS: tuple[str, ...] = (
+    "biz_project_baseline_lock",
+    "biz_tenant_node_ext",
     "biz_project_member_hazard",
     "biz_project_member",
     "biz_project",
@@ -86,20 +101,25 @@ DELETE_STEPS: tuple[str, ...] = (
     "biz_tenant_admin",
     "biz_tenant_owner",
     "biz_tenant_member",
+    "sys_user_wx_binding",
     "sys_user_roles",
     "sys_user",
     "plat_enterprise",
+    "plat_standard_node",
+    "plat_node_baseline_version",
 )
 
 REPORT_NOTES: tuple[str, ...] = (
     "本脚本不是整库清空：仅删除正面识别为测试数据的对象；system_seed/business_baseline/unclassified 一律保留。",
     "未命中已知前缀不等于可删除：无统一前缀的手工测试数据保留为 unclassified，可经 --test-prefix 补充后重新评估。",
     "测试命名用户若被非测试/未判定租户引用，跳过删除并计入冲突；其在测试租户内的成员行仍随租户链删除。",
+    "测试命名基线版本若被非测试/未判定租户的 biz_project_baseline_lock 或 biz_tenant_node_ext 引用，"
+    "跳过该版本及其标准节点并计入冲突（防止误删未判定租户依赖基线）。",
     "仅经成员链归属但无前缀命中的用户保留为未判定，不随测试企业删除。",
-    "plat_owner_transfer_audit 为 append-only 审计且无 FK 约束，测试租户的审计行有意保留。",
+    "plat_owner_transfer_audit 与 plat_identity_audit 为 append-only 审计且无 FK 约束，测试租户审计行有意保留。",
     "Redis 不在本脚本范围：DB2 键清理与 DB1 历史键处置须单独决策，DB1 永不可由本脚本触碰。",
     "默认 dry-run 不写库；实际执行须 --execute --confirm wdgc_supervision_test，且仍须取得用户当次明确授权。",
-    "输出仅聚合计数与冲突/保留汇总，不含密码、连接串或行级明细。",
+    "输出仅聚合计数与冲突/保留汇总，不含密码、连接串、openid 或行级明细。",
 )
 
 
@@ -109,9 +129,11 @@ class ResetPlan:
 
     tenant_ids: tuple[int, ...]
     user_ids: tuple[int, ...]
+    baseline_version_ids: tuple[int, ...]
     delete_ids: Mapping[str, tuple[int, ...]]  # sys_user_roles 以外各表的待删 id
     role_link_user_ids: tuple[int, ...]  # sys_user_roles 删除依据（user_id）
     conflict_user_count: int  # 被非测试/未判定租户引用的测试命名用户（跳过）
+    conflict_baseline_version_count: int  # 被非测试/未判定租户引用的测试基线版本（跳过）
     membership_only_user_count: int  # 仅成员链归属、无前缀命中的用户（保留）
     preserved_counts: Mapping[str, int]  # 覆盖表保留行数
     totals: Mapping[str, int]  # 覆盖表总行数
@@ -162,16 +184,53 @@ def build_reset_plan(
     user_id_set = set(user_ids)
     delete_ids: dict[str, tuple[int, ...]] = {}
     for table in (
-        "biz_project_member_hazard", "biz_project_member", "biz_project",
-        "biz_tenant_admin_permission", "biz_tenant_admin", "biz_tenant_owner",
+        "biz_project_baseline_lock",
+        "biz_tenant_node_ext",
+        "biz_project_member_hazard",
+        "biz_project_member",
+        "biz_project",
+        "biz_tenant_admin_permission",
+        "biz_tenant_admin",
+        "biz_tenant_owner",
         "biz_tenant_member",
     ):
         delete_ids[table] = tuple(sorted(
             row["id"] for row in dataset.get(table, [])
             if row.get("id") is not None and row.get("tenant_id") in tenant_set
         ))
+    delete_ids["sys_user_wx_binding"] = tuple(sorted(
+        row["id"] for row in dataset.get("sys_user_wx_binding", [])
+        if row.get("id") is not None and row.get("user_id") in user_id_set
+    ))
     delete_ids["sys_user"] = tuple(sorted(user_ids))
     delete_ids["plat_enterprise"] = tuple(sorted(tenant_set))
+
+    non_test_referenced_versions: set[Any] = {
+        row.get("baseline_version_id")
+        for row in dataset.get("biz_project_baseline_lock", [])
+        if row.get("tenant_id") not in tenant_set and row.get("baseline_version_id") is not None
+    } | {
+        row.get("base_version_id")
+        for row in dataset.get("biz_tenant_node_ext", [])
+        if row.get("tenant_id") not in tenant_set and row.get("base_version_id") is not None
+    }
+    deletable_version_ids: list[int] = []
+    conflict_version_count = 0
+    for row in dataset.get("plat_node_baseline_version", []):
+        vid = row.get("id")
+        if vid is None:
+            continue
+        if inv.match_prefixes((row.get("version_code"), row.get("name")), prefixes):
+            if vid in non_test_referenced_versions:
+                conflict_version_count += 1
+                continue
+            deletable_version_ids.append(vid)
+    deletable_version_set = set(deletable_version_ids)
+    delete_ids["plat_standard_node"] = tuple(sorted(
+        row["id"] for row in dataset.get("plat_standard_node", [])
+        if row.get("id") is not None and row.get("version_id") in deletable_version_set
+    ))
+    delete_ids["plat_node_baseline_version"] = tuple(sorted(deletable_version_ids))
 
     role_link_rows = [
         row for row in dataset.get("sys_user_roles", []) if row.get("user_id") in user_id_set
@@ -190,9 +249,11 @@ def build_reset_plan(
     return ResetPlan(
         tenant_ids=tuple(sorted(tenant_set)),
         user_ids=tuple(sorted(user_ids)),
+        baseline_version_ids=tuple(sorted(deletable_version_ids)),
         delete_ids=delete_ids,
         role_link_user_ids=tuple(sorted({row.get("user_id") for row in role_link_rows})),
         conflict_user_count=conflict_count,
+        conflict_baseline_version_count=conflict_version_count,
         membership_only_user_count=membership_only_count,
         preserved_counts=preserved,
         totals=totals,
@@ -269,7 +330,10 @@ def build_reset_report(
         "test_prefixes": list(prefixes),
         "missing_tables": list(missing_tables),
         "deletions": deletions,
-        "conflicts": {"shared_user_skipped": plan.conflict_user_count},
+        "conflicts": {
+            "shared_user_skipped": plan.conflict_user_count,
+            "shared_baseline_version_skipped": plan.conflict_baseline_version_count,
+        },
         "preserved": {
             "membership_only_user": plan.membership_only_user_count,
             "unclassified_or_other_rows": sum(plan.preserved_counts.values()),
@@ -298,7 +362,8 @@ def render_table(report: Mapping[str, Any]) -> str:
         lines.append(line)
     lines += [
         "",
-        f"冲突跳过（共享用户，已保留）: {report['conflicts']['shared_user_skipped']}",
+        f"冲突跳过（共享用户，已保留）: {report['conflicts']['shared_user_skipped']}；"
+        f"共享基线版本（已保留）: {report['conflicts']['shared_baseline_version_skipped']}",
         f"保留：仅成员链用户 {report['preserved']['membership_only_user']}；"
         f"未判定/种子/其他行 {report['preserved']['unclassified_or_other_rows']}（未触碰）",
         "说明: 非整库清空；未命中前缀≠可删除；实际执行需 --execute --confirm "

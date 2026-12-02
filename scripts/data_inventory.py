@@ -17,13 +17,19 @@
 2. ``test_data``：任一指定字段以已知测试前缀开头（大小写不敏感；默认
    E2E/ADR/R2 来自既有自动化测试事实，可经 ``--test-prefix`` 追加），或经可靠链路
    关联到测试数据（biz_* 行 tenant_id → 测试企业；sys_user 经 biz_tenant_member
-   属于测试企业；sys_user_roles 的用户或角色为测试）。一行命中多个重叠前缀
+   属于测试企业；sys_user_roles/sys_user_wx_binding 的用户或角色为测试；
+   plat_standard_node 的 version_id → 测试基线版本）。一行命中多个重叠前缀
    只计一次；by_prefix 按最长前缀归属（同长取字典序小者），分项之和恒等于总数。
    仅识别命中已知前缀的数据；测试企业命名并不统一带前缀，未命中不等于业务基线。
-3. ``business_baseline``：当前 schema 无 data_origin 等来源标识（D1/B1 未拍板），
-   没有任何行能被可靠归因为业务基线；该桶恒为 0，是口径结果而非数据结论。
-4. ``unclassified``：以上皆不命中的行（含未使用已知前缀的 E2E/ADR/联调/手工测试数据、
-   无种子匹配的系统表新增行），按原因细分单列，绝不强行归入业务基线。
+3. ``business_baseline``：虽然 ADR-002/B1 与身份闭环已落盘，但当前 schema 仍无
+   ``data_origin`` 等来源标识，没有任何行能被程序化可靠归因为业务基线；该桶恒为 0，
+   是口径结果而非数据结论。
+4. ``unclassified``：以上皆不命中的行（含未使用已知前缀的 E2E/ADR/身份闭环/B1
+   测试数据、无种子匹配的系统表新增行），按原因细分单列，绝不强行归入业务基线。
+
+注：``plat_owner_transfer_audit`` 与 ``plat_identity_audit`` 为 append-only 审计表，
+不纳入业务清理统计范围；``sys_user_wx_binding`` 只读取 ``id, user_id`` 用于关联分类，
+绝不读取 ``openid`` / ``unionid``。
 
 只读与安全
 ==========
@@ -79,11 +85,13 @@ REPORT_NOTES: tuple[str, ...] = (
     "system_seed 按版本化种子文件(sql/*.json)自然键多重集匹配；sys_menu/sys_dept 嵌套 children 已递归展开计数。",
     "Alembic 迁移 d4e5f6a7b8c9/f6a7b8c9d0e1 的 sys_menu 数据与种子 JSON 双轨同源，期望数以 JSON 为准，不重复计数。",
     "Alembic 迁移 e5f6a7b8c9d0 的存量映射(初始 Owner/Admin)无法与运行时行逐行区分，按 tenant_id 链路同口径分类。",
-    "当前 schema 无 data_origin 等来源标识(D1/B1 未拍板)，非种子且未命中测试前缀的行无法可靠归因，"
+    "已覆盖身份闭环(a7b8c9d0e1f2)与 B1 节点库(b7c8d9e0f1a2/d0e1f2a3b4c5)新增表；plat_owner_transfer_audit/"
+    "plat_identity_audit 为 append-only 审计表不纳入清理统计。",
+    "当前 schema 仍无 data_origin 等来源标识，非种子且未命中测试前缀的行无法程序化归因，"
     "全部计入 unclassified；business_baseline 恒为 0 是口径结果而非数据结论。",
-    "测试数据仅识别命中已知前缀(默认 E2E/ADR/R2 及 --test-prefix 追加项)的行；测试企业命名并不统一带前缀"
-    "(如“隔离-A”“兜底-A”“并发移交”等)，未命中前缀不等于业务基线，一律列入 unclassified，可用 --test-prefix 补充后重新盘点。",
-    "输出仅聚合计数；自然键字段仅在内存中用于分类，不输出企业名、用户名、ID、手机号、密钥或行级数据。",
+    "测试数据仅识别命中已知前缀(默认 E2E/ADR/R2 及 --test-prefix 追加项)的行；部分测试命名不带默认前缀"
+    "(如“隔离-A”“兜底-A”“ICBIND-”/“B1MY-”等)，未命中前缀不等于业务基线，一律列入 unclassified，可用 --test-prefix 补充后重新盘点。",
+    "输出仅聚合计数；自然键字段仅在内存中用于分类，不输出企业名、用户名、ID、手机号、openid、密钥或行级数据。",
 )
 
 
@@ -101,7 +109,7 @@ class TableSpec:
     seed_file: bool = False
     key_fields: tuple[str, ...] = ()  # 种子自然键（sys_menu 为特殊提取）
     prefix_fields: tuple[str, ...] = ()  # 测试前缀匹配字段
-    chain: str = "none"  # none | self_tenant | tenant_id | user_membership | user_role_pair
+    chain: str = "none"  # none | self_tenant | tenant_id | user_membership | user_role_pair | user_id | self_version | version_id
     soft_delete: bool = True
 
 
@@ -123,19 +131,28 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
               key_fields=("username",), prefix_fields=("username", "name"), chain="user_membership"),
     TableSpec("sys_user_roles", "system", ("user_id", "role_id"), seed_file=True,
               chain="user_role_pair", soft_delete=False),
+    # 身份闭环新增表（无种子，绝不读取 openid/unionid；按 user_id 链路分类）
+    TableSpec("sys_user_wx_binding", "system", ("id", "user_id"), chain="user_id"),
     TableSpec("sys_version", "system", ("id", "version", "title"), seed_file=True,
               key_fields=("version",), prefix_fields=("title",)),
     TableSpec("task_cornjob_node", "system", ("id", "code", "name"), seed_file=True,
               key_fields=("code",), prefix_fields=("name", "code")),
     TableSpec("task_storage_node", "system", ("id", "name"), seed_file=True,
               key_fields=("name",), prefix_fields=("name",)),
-    # ---- 业务表（无种子；测试前缀 + tenant_id 链路）----
+    # ---- 业务表（无种子；测试前缀 + tenant_id / version_id 链路）----
     TableSpec("plat_enterprise", "business", ("id", "name", "enterprise_code"),
               prefix_fields=("name", "enterprise_code"), chain="self_tenant"),
+    TableSpec("plat_node_baseline_version", "business", ("id", "version_code", "name"),
+              prefix_fields=("version_code", "name"), chain="self_version"),
+    TableSpec("plat_standard_node", "business", ("id", "version_id", "node_code", "process_name"),
+              prefix_fields=("process_name",), chain="version_id"),
     TableSpec("biz_project", "business", ("id", "tenant_id", "name", "project_code"),
               prefix_fields=("name", "project_code"), chain="tenant_id"),
+    TableSpec("biz_project_baseline_lock", "business", ("id", "tenant_id", "baseline_version_id"), chain="tenant_id"),
     TableSpec("biz_project_member", "business", ("id", "tenant_id"), chain="tenant_id"),
     TableSpec("biz_project_member_hazard", "business", ("id", "tenant_id"), chain="tenant_id"),
+    TableSpec("biz_tenant_node_ext", "business", ("id", "tenant_id", "base_version_id", "node_code", "process_name"),
+              prefix_fields=("process_name",), chain="tenant_id"),
     TableSpec("biz_tenant_member", "business", ("id", "tenant_id", "user_id", "emp_no"),
               prefix_fields=("emp_no",), chain="tenant_id"),
     TableSpec("biz_tenant_owner", "business", ("id", "tenant_id"), chain="tenant_id"),
@@ -152,8 +169,8 @@ _SIMPLE_SYSTEM_TABLES = (
 )
 # tenant_id 链路业务表
 _TENANT_CHAIN_TABLES = (
-    "biz_project", "biz_project_member", "biz_project_member_hazard",
-    "biz_tenant_owner", "biz_tenant_admin", "biz_tenant_admin_permission",
+    "biz_project", "biz_project_baseline_lock", "biz_project_member", "biz_project_member_hazard",
+    "biz_tenant_node_ext", "biz_tenant_owner", "biz_tenant_admin", "biz_tenant_admin_permission",
 )
 
 
@@ -476,7 +493,46 @@ def build_report(
             else:
                 acc.add_unclassified("no_positive_baseline_signal")
 
-    # 7. tenant_id 链路业务表：直接前缀→租户链路→未判定
+    # 6b. sys_user_wx_binding：user_id 链路→测试；其余→未判定（不读取 openid）
+    if "sys_user_wx_binding" in accs:
+        acc = accs["sys_user_wx_binding"]
+        for row in dataset["sys_user_wx_binding"]:
+            user_id = row.get("user_id")
+            if user_class.get(user_id) == CAT_TEST:
+                acc.add_test(basis="user_chain")
+            elif user_id not in user_class:
+                acc.add_unclassified("user_missing")
+            else:
+                acc.add_unclassified("user_unclassified")
+
+    # 7. plat_node_baseline_version & plat_standard_node：版本前缀→节点直接前缀/版本链路→未判定
+    version_class: dict[Any, str] = {}
+    if "plat_node_baseline_version" in accs:
+        acc = accs["plat_node_baseline_version"]
+        for row in dataset["plat_node_baseline_version"]:
+            hits = match_prefixes((row.get("version_code"), row.get("name")), prefixes)
+            if hits:
+                acc.add_test(prefix=attribute_prefix(hits), basis="direct_prefix")
+                version_class[row.get("id")] = CAT_TEST
+            else:
+                acc.add_unclassified("no_positive_baseline_signal")
+                version_class[row.get("id")] = CAT_UNCLASSIFIED
+
+    if "plat_standard_node" in accs:
+        acc = accs["plat_standard_node"]
+        for row in dataset["plat_standard_node"]:
+            hits = match_prefixes((row.get("process_name"),), prefixes)
+            version_id = row.get("version_id")
+            if hits:
+                acc.add_test(prefix=attribute_prefix(hits), basis="direct_prefix")
+            elif version_class.get(version_id) == CAT_TEST:
+                acc.add_test(basis="version_chain")
+            elif version_id not in version_class:
+                acc.add_unclassified("version_missing")
+            else:
+                acc.add_unclassified("version_unclassified")
+
+    # 8. tenant_id 链路业务表：直接前缀→租户链路→未判定
     for table in _TENANT_CHAIN_TABLES:
         if table not in accs:
             continue
@@ -493,7 +549,7 @@ def build_report(
             else:
                 acc.add_unclassified("tenant_unclassified")
 
-    # 8. 简单系统表：种子→前缀→未判定
+    # 9. 简单系统表：种子→前缀→未判定
     for table in _SIMPLE_SYSTEM_TABLES:
         if table not in accs:
             continue
@@ -545,7 +601,11 @@ def render_table(report: Mapping[str, Any]) -> str:
             lines.append(f"{t['table']:<28}{'-':>6}{'表不存在':>20}")
             continue
         seed = t[CAT_SEED]
-        seed_text = f"{seed['expected']}/{seed['matched']}/{seed['missing']}" if t["domain"] == "system" else "-"
+        seed_text = (
+            f"{seed['expected']}/{seed['matched']}/{seed['missing']}"
+            if SPECS_BY_TABLE[t["table"]].seed_file
+            else "-"
+        )
         lines.append(
             f"{t['table']:<28}{t['total']:>6}{seed_text:>20}"
             f"{t[CAT_TEST]['count']:>6}{t[CAT_BASELINE]['count']:>6}{t[CAT_UNCLASSIFIED]['count']:>8}"
@@ -554,7 +614,7 @@ def render_table(report: Mapping[str, Any]) -> str:
     lines += [
         "",
         f"缺失表: {', '.join(missing) if missing else '无'}",
-        "口径: 仅 is_deleted=0 有效行；无来源标识(D1/B1 未拍板)，业务基线恒为 0，"
+        "口径: 仅 is_deleted=0 有效行；schema 无 data_origin 来源标识，业务基线恒为 0，"
         "未命中种子/测试前缀的行归入未判定；完整口径见 --format json 输出 notes。",
     ]
     return "\n".join(lines)

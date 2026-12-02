@@ -30,7 +30,7 @@ def seed_tables():
 
 
 def make_dataset():
-    """覆盖全部 10 个删除步骤的确定性虚构数据集。"""
+    """覆盖全部 15 个删除步骤的确定性虚构数据集。"""
     return {
         "plat_enterprise": [
             {"id": 1, "name": "E2E企业甲", "enterprise_code": "ENT-1"},   # 测试企业
@@ -43,6 +43,11 @@ def make_dataset():
             {"id": 14, "username": "adr_shared", "name": "ADR共享"},       # 冲突：同时属测试+未判定企业
             {"id": 15, "username": "follower", "name": "跟随者"},           # 仅成员链属测试企业，无前缀
         ],
+        "sys_user_wx_binding": [
+            {"id": 91, "user_id": 12},  # 待删测试用户绑定→删
+            {"id": 92, "user_id": 13},  # 未判定用户绑定→留
+            {"id": 93, "user_id": 14},  # 冲突用户绑定→留
+        ],
         "biz_tenant_member": [
             {"id": 21, "tenant_id": 1, "user_id": 12, "emp_no": None},
             {"id": 22, "tenant_id": 1, "user_id": 14, "emp_no": None},   # 冲突用户在测试企业的成员行→删
@@ -50,9 +55,27 @@ def make_dataset():
             {"id": 24, "tenant_id": 1, "user_id": 15, "emp_no": None},
             {"id": 25, "tenant_id": 2, "user_id": 13, "emp_no": None},
         ],
+        "plat_node_baseline_version": [
+            {"id": 101, "version_code": "E2E-v1", "name": "E2E基线"},       # 仅测试引用→删
+            {"id": 102, "version_code": "E2E-shared", "name": "共享基线"},  # 被未判定企业2锁版本→跳过保留
+            {"id": 103, "version_code": "2026-11-30-v1", "name": "正式基线"},
+        ],
+        "plat_standard_node": [
+            {"id": 111, "version_id": 101, "node_code": "A-1-1", "process_name": "节点1"},
+            {"id": 112, "version_id": 102, "node_code": "A-1-1", "process_name": "节点2"},
+            {"id": 113, "version_id": 103, "node_code": "A-1-1", "process_name": "节点3"},
+        ],
         "biz_project": [
             {"id": 31, "tenant_id": 1, "name": "基坑项目", "project_code": "P-1"},
             {"id": 32, "tenant_id": 2, "name": "主体项目", "project_code": "P-2"},
+        ],
+        "biz_project_baseline_lock": [
+            {"id": 121, "tenant_id": 1, "project_id": 31, "baseline_version_id": 101},
+            {"id": 122, "tenant_id": 2, "project_id": 32, "baseline_version_id": 102},
+        ],
+        "biz_tenant_node_ext": [
+            {"id": 131, "tenant_id": 1, "base_version_id": 101, "node_code": "A-1-E1", "process_name": "扩展1"},
+            {"id": 132, "tenant_id": 2, "base_version_id": 103, "node_code": "A-1-E2", "process_name": "扩展2"},
         ],
         "biz_project_member": [{"id": 41, "tenant_id": 1}, {"id": 42, "tenant_id": 2}],
         "biz_project_member_hazard": [{"id": 51, "tenant_id": 1}, {"id": 52, "tenant_id": 2}],
@@ -246,8 +269,8 @@ def test_execute_deletes_in_dependency_order_and_commits(seed_tables):
     assert conn.txn_exit is None  # 事务正常提交
     for entry in report["deletions"]:
         assert entry["deleted"] == entry["planned"], entry["table"]
-    assert report["deletions"][0]["table"] == "biz_project_member_hazard"
-    assert report["deletions"][-1]["table"] == "plat_enterprise"
+    assert report["deletions"][0]["table"] == "biz_project_baseline_lock"
+    assert report["deletions"][-1]["table"] == "plat_node_baseline_version"
 
 
 def test_rollback_on_error(seed_tables):
@@ -269,8 +292,18 @@ def test_execute_deletes_only_planned_ids(seed_tables):
         ids = set((params or {}).get("ids") or (params or {}).get("uids") or [])
         if table == "sys_user_roles":
             assert ids == {12}
+        elif table == "sys_user_wx_binding":
+            assert ids == {91}
         elif table == "plat_enterprise":
             assert ids == {1}
+        elif table == "plat_node_baseline_version":
+            assert ids == {101}
+        elif table == "plat_standard_node":
+            assert ids == {111}
+        elif table == "biz_project_baseline_lock":
+            assert ids == {121}
+        elif table == "biz_tenant_node_ext":
+            assert ids == {131}
         else:
             assert ids and 2 not in ids and 13 not in ids and 14 not in ids and 15 not in ids
 
@@ -492,3 +525,165 @@ def test_module_import_purity():
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
+
+
+# ---------------------------------------------------------------- 2a6fb39 新增表与真实 FK 校验
+
+
+def test_shared_baseline_version_conflict_via_lock_and_ext(seed_tables):
+    """测试基线版本被未判定租户的锁版本或扩展引用时，跳过该版本及其标准节点并计入冲突。"""
+    dataset = make_dataset()
+    plan = make_plan(seed_tables, dataset)
+    assert plan.baseline_version_ids == (101,)
+    assert plan.delete_ids["plat_standard_node"] == (111,)
+    assert plan.conflict_baseline_version_count == 1  # 版本 102 被企业 2 的锁版本引用
+
+    # 仅被未判定租户 biz_tenant_node_ext 引用的测试版本同样跳过
+    dataset["biz_project_baseline_lock"] = [
+        row for row in dataset["biz_project_baseline_lock"] if row["tenant_id"] == 1
+    ]
+    dataset["biz_tenant_node_ext"].append(
+        {"id": 133, "tenant_id": 2, "base_version_id": 102, "node_code": "A-1-E3", "process_name": "引用测试基线"}
+    )
+    plan2 = make_plan(seed_tables, dataset)
+    assert plan2.baseline_version_ids == (101,)
+    assert plan2.conflict_baseline_version_count == 1
+    assert plan2.delete_ids["sys_user_wx_binding"] == (91,)
+
+
+def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
+    """隔离 SQLite 真实开启 PRAGMA foreign_keys=ON，验证 15 步 DELETE_STEPS 零外键冲突。"""
+    import uuid as uuid_lib
+
+    import sqlalchemy as sa
+
+    from app.core.base_model import MappedBase
+    from app.modules.platform.enterprise.model import EnterpriseModel
+    from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel, PlatStandardNodeModel
+    from app.modules.system.auth.model import SysUserWxBindingModel
+    from app.modules.system.dept.model import DeptModel  # noqa: F401
+    from app.modules.system.position.model import PositionModel  # noqa: F401
+    from app.modules.system.role.model import RoleModel
+    from app.modules.system.user.model import UserModel
+    from app.modules.tenant.member.model import (
+        BizTenantAdminModel,
+        BizTenantAdminPermissionModel,
+        BizTenantMemberModel,
+        BizTenantOwnerModel,
+    )
+    from app.modules.tenant.node_ext.model import BizProjectBaselineLockModel, BizTenantNodeExtModel
+    from app.modules.tenant.project.model import (
+        BizProjectMemberHazardModel,
+        BizProjectMemberModel,
+        BizProjectModel,
+    )
+
+    tables = [
+        DeptModel.__table__,
+        RoleModel.__table__,
+        UserModel.__table__,
+        SysUserWxBindingModel.__table__,
+        EnterpriseModel.__table__,
+        PlatNodeBaselineVersionModel.__table__,
+        PlatStandardNodeModel.__table__,
+        BizProjectModel.__table__,
+        BizTenantMemberModel.__table__,
+        BizTenantOwnerModel.__table__,
+        BizTenantAdminModel.__table__,
+        BizTenantAdminPermissionModel.__table__,
+        BizProjectMemberModel.__table__,
+        BizProjectMemberHazardModel.__table__,
+        BizTenantNodeExtModel.__table__,
+        BizProjectBaselineLockModel.__table__,
+    ]
+    # 补充关联表 sys_user_roles
+    user_roles_table = MappedBase.metadata.tables["sys_user_roles"]
+    engine = sa.create_engine(f"sqlite:///{tmp_path}/fk_reset.db")
+
+    @sa.event.listens_for(engine, "connect")
+    def _fk_on(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+    MappedBase.metadata.create_all(engine, tables=[*tables, user_roles_table])
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.insert(RoleModel).values(id=201, name="普通用户", code="USER", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(EnterpriseModel).values(
+                [
+                    {"id": 1, "enterprise_code": "ENT-1", "name": "E2E企业甲", "status": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 2, "enterprise_code": "ENT-2", "name": "隔离-A", "status": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(UserModel).values(
+                [
+                    {"id": 12, "username": "adr_member", "password": "x", "name": "ADR成员", "status": 0, "is_superuser": False, "pwd_must_change": False, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 13, "username": "plain_user", "password": "x", "name": "普通用户", "status": 0, "is_superuser": False, "pwd_must_change": False, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(user_roles_table).values([{"user_id": 12, "role_id": 201}, {"user_id": 13, "role_id": 201}]))
+            conn.execute(sa.insert(SysUserWxBindingModel).values(
+                [
+                    {"id": 91, "user_id": 12, "openid": "oid-12", "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 92, "user_id": 13, "openid": "oid-13", "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(BizTenantMemberModel).values(
+                [
+                    {"id": 21, "tenant_id": 1, "user_id": 12, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 25, "tenant_id": 2, "user_id": 13, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(BizTenantOwnerModel).values(id=81, tenant_id=1, member_id=21, version=1, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(BizTenantAdminModel).values(id=71, tenant_id=1, member_id=21, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(BizTenantAdminPermissionModel).values(id=61, tenant_id=1, admin_id=71, permission_code="tenant_member_manage", uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(BizProjectModel).values(
+                [
+                    {"id": 31, "tenant_id": 1, "project_code": "P-1", "name": "基坑项目", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 32, "tenant_id": 2, "project_code": "P-2", "name": "主体项目", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(BizProjectMemberModel).values(id=41, tenant_id=1, project_id=31, member_id=21, role_code="SP", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(BizProjectMemberHazardModel).values(id=51, tenant_id=1, project_member_id=41, hazard_code="01", uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(PlatNodeBaselineVersionModel).values(
+                [
+                    {"id": 101, "version_code": "E2E-v1", "name": "E2E基线", "status": 1, "node_count": 1, "v_count": 0, "p_count": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 102, "version_code": "E2E-shared", "name": "共享基线", "status": 1, "node_count": 1, "v_count": 0, "p_count": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(PlatStandardNodeModel).values(
+                [
+                    {"id": 111, "version_id": 101, "node_code": "A-1-1", "volume": 1, "seq": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "节点1", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 112, "version_id": 102, "node_code": "A-1-1", "volume": 1, "seq": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "节点2", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(BizTenantNodeExtModel).values(id=131, tenant_id=1, base_version_id=101, node_code="A-1-E1", volume=1, category_code="01", stage_code="01", capture_mode="P", process_name="扩展1", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(BizProjectBaselineLockModel).values(
+                [
+                    {"id": 121, "tenant_id": 1, "project_id": 31, "baseline_version_id": 101, "lock_version": 1, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 122, "tenant_id": 2, "project_id": 32, "baseline_version_id": 102, "lock_version": 1, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+
+        with engine.begin() as conn:
+            dataset = {}
+            for spec in ri.inv.TABLE_SPECS:
+                if spec.table in {t.name for t in [*tables, user_roles_table]}:
+                    cols = ", ".join(spec.fetch_columns)
+                    dataset[spec.table] = [dict(r) for r in conn.execute(sa.text(f"SELECT {cols} FROM {spec.table}")).mappings()]
+            plan = ri.build_reset_plan(dataset, seed_tables=seed_tables, prefixes=PREFIXES)
+            deleted = ri.apply_deletes(conn, plan)
+            assert deleted["biz_project_baseline_lock"] == 1
+            assert deleted["plat_enterprise"] == 1
+            assert deleted["plat_node_baseline_version"] == 1
+
+        with engine.connect() as conn:
+            assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_enterprise")).scalar_one() == 1
+            assert conn.execute(sa.text("SELECT COUNT(*) FROM sys_user")).scalar_one() == 1
+            assert conn.execute(sa.text("SELECT COUNT(*) FROM sys_user_wx_binding")).scalar_one() == 1
+            assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_node_baseline_version")).scalar_one() == 1
+            assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_standard_node")).scalar_one() == 1
+            assert conn.execute(sa.text("SELECT COUNT(*) FROM biz_project_baseline_lock")).scalar_one() == 1
+    finally:
+        engine.dispose()

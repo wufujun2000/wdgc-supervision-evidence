@@ -488,3 +488,86 @@ def test_module_import_purity():
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
+
+
+# ---------------------------------------------------------------- 2a6fb39 新增表与配置矩阵适配
+
+
+def test_identity_closure_and_b1_tables_classified(seed_tables):
+    """覆盖 sys_user_wx_binding（不取 openid）与 B1 节点库 4 表分类链路。"""
+    wx_spec = di.SPECS_BY_TABLE["sys_user_wx_binding"]
+    assert "openid" not in wx_spec.fetch_columns
+    assert "unionid" not in wx_spec.fetch_columns
+
+    dataset = {
+        "plat_enterprise": [
+            {"id": 1, "name": "E2E企业", "enterprise_code": "ENT-1"},
+            {"id": 2, "name": "隔离-A", "enterprise_code": "ENT-2"},
+        ],
+        "sys_user": [
+            {"id": 11, "username": "adr_u1", "name": "ADR用户"},
+            {"id": 12, "username": "plain_u2", "name": "普通用户"},
+        ],
+        "sys_user_wx_binding": [
+            {"id": 21, "user_id": 11},   # user_chain
+            {"id": 22, "user_id": 12},   # user_unclassified
+            {"id": 23, "user_id": 999},  # user_missing
+        ],
+        "plat_node_baseline_version": [
+            {"id": 31, "version_code": "E2E-v1", "name": "测试版本"},
+            {"id": 32, "version_code": "2026-11-30-v1", "name": "正式基线"},
+        ],
+        "plat_standard_node": [
+            {"id": 41, "version_id": 31, "node_code": "A-1-1", "process_name": "常规工序"},     # version_chain
+            {"id": 42, "version_id": 32, "node_code": "A-1-2", "process_name": "E2E测试工序"},  # direct_prefix
+            {"id": 43, "version_id": 32, "node_code": "A-1-3", "process_name": "基坑支护"},     # version_unclassified
+            {"id": 44, "version_id": 999, "node_code": "A-1-4", "process_name": "孤儿节点"},    # version_missing
+        ],
+        "biz_tenant_node_ext": [
+            {"id": 51, "tenant_id": 1, "base_version_id": 32, "node_code": "A-1-E1", "process_name": "扩展"},
+            {"id": 52, "tenant_id": 2, "base_version_id": 32, "node_code": "A-1-E2", "process_name": "E2E扩展"},
+            {"id": 53, "tenant_id": 2, "base_version_id": 32, "node_code": "A-1-E3", "process_name": "常规扩展"},
+        ],
+        "biz_project_baseline_lock": [
+            {"id": 61, "tenant_id": 1, "baseline_version_id": 32},
+            {"id": 62, "tenant_id": 2, "baseline_version_id": 32},
+        ],
+    }
+    report = di.build_report(
+        dataset, seed_tables=seed_tables, prefixes=di.DEFAULT_TEST_PREFIXES,
+        environment="dev", database="wdgc_supervision_test",
+    )
+    by_name = {t["table"]: t for t in report["tables"]}
+
+    assert by_name["sys_user_wx_binding"]["test_data"]["count"] == 1
+    assert by_name["sys_user_wx_binding"]["test_data"]["by_basis"] == {"user_chain": 1}
+    assert by_name["sys_user_wx_binding"]["unclassified"]["by_reason"] == {
+        "user_unclassified": 1,
+        "user_missing": 1,
+    }
+    assert by_name["plat_node_baseline_version"]["test_data"]["count"] == 1
+    assert by_name["plat_node_baseline_version"]["unclassified"]["count"] == 1
+    assert by_name["plat_standard_node"]["test_data"]["by_basis"] == {"version_chain": 1, "direct_prefix": 1}
+    assert by_name["plat_standard_node"]["unclassified"]["by_reason"] == {
+        "version_unclassified": 1,
+        "version_missing": 1,
+    }
+    assert by_name["biz_tenant_node_ext"]["test_data"]["by_basis"] == {"tenant_chain": 1, "direct_prefix": 1}
+    assert by_name["biz_tenant_node_ext"]["unclassified"]["count"] == 1
+    assert by_name["biz_project_baseline_lock"]["test_data"]["count"] == 1
+    assert by_name["biz_project_baseline_lock"]["unclassified"]["count"] == 1
+
+    table_text = di.render_table(report)
+    wx_line = next(line for line in table_text.splitlines() if line.startswith("sys_user_wx_binding"))
+    assert "0/0/0" not in wx_line and "-" in wx_line
+
+
+def test_dual_environment_design_doc_covers_all_settings_fields():
+    """回归：双环境配置结构设计矩阵必须覆盖后端 Settings 全部配置字段（含 T-04 端策略/防暴破字段）。"""
+    from app.config.setting import Settings
+
+    design_doc = (REPO_ROOT / "docs" / "03-architecture" / "dual-environment-configuration-design.md").read_text(
+        encoding="utf-8"
+    )
+    missing = [name for name in sorted(Settings.model_fields) if name not in design_doc]
+    assert not missing, f"双环境配置设计文档遗漏 Settings 字段: {missing}"
