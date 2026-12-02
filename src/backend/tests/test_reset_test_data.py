@@ -551,10 +551,8 @@ def test_shared_baseline_version_conflict_via_lock_and_ext(seed_tables):
     assert plan2.delete_ids["sys_user_wx_binding"] == (91,)
 
 
-def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
-    """隔离 SQLite 真实开启 PRAGMA foreign_keys=ON，验证 15 步 DELETE_STEPS 零外键冲突。"""
-    import uuid as uuid_lib
-
+def _create_sqlite_fk_engine(db_path):
+    """构造开启 PRAGMA foreign_keys=ON 的隔离 SQLite 引擎并建表。"""
     import sqlalchemy as sa
 
     from app.core.base_model import MappedBase
@@ -596,9 +594,8 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
         BizTenantNodeExtModel.__table__,
         BizProjectBaselineLockModel.__table__,
     ]
-    # 补充关联表 sys_user_roles
     user_roles_table = MappedBase.metadata.tables["sys_user_roles"]
-    engine = sa.create_engine(f"sqlite:///{tmp_path}/fk_reset.db")
+    engine = sa.create_engine(f"sqlite:///{db_path}")
 
     @sa.event.listens_for(engine, "connect")
     def _fk_on(dbapi_conn, _rec):
@@ -607,59 +604,100 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
         cur.close()
 
     MappedBase.metadata.create_all(engine, tables=[*tables, user_roles_table])
+    models = {
+        "user_roles": user_roles_table,
+        "Role": RoleModel,
+        "User": UserModel,
+        "WxBinding": SysUserWxBindingModel,
+        "Enterprise": EnterpriseModel,
+        "BaselineVersion": PlatNodeBaselineVersionModel,
+        "StandardNode": PlatStandardNodeModel,
+        "Project": BizProjectModel,
+        "TenantMember": BizTenantMemberModel,
+        "TenantOwner": BizTenantOwnerModel,
+        "TenantAdmin": BizTenantAdminModel,
+        "TenantAdminPerm": BizTenantAdminPermissionModel,
+        "ProjectMember": BizProjectMemberModel,
+        "ProjectMemberHazard": BizProjectMemberHazardModel,
+        "TenantNodeExt": BizTenantNodeExtModel,
+        "ProjectBaselineLock": BizProjectBaselineLockModel,
+    }
+    return engine, models
+
+
+def test_fetch_dataset_reads_physical_rows_without_is_deleted_filter(seed_tables):
+    """回归 R-C1/R-M2：_fetch_dataset 严禁附带 WHERE is_deleted=0，且报告/引擎均对齐新口径。"""
+    conn = FakeConn(DB, make_dataset())
+    report = run(FakeEngine(conn), seed_tables, execute=False)
+    select_sqls = [sql for sql, _ in conn.statements if sql.startswith("SELECT")]
+    assert select_sqls
+    assert all("is_deleted" not in sql for sql in select_sqls)
+    assert any("物理行" in note and "is_deleted=1" in note for note in report["notes"])
+    table_text = ri.render_table(report)
+    assert "物理行" in table_text and "is_deleted=1" in table_text
+    assert ri._load_backend is ri.inv._load_backend
+
+
+def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
+    """隔离 SQLite 真实开启 PRAGMA foreign_keys=ON，经真实 _fetch_dataset 验证 15 步零外键冲突。"""
+    import uuid as uuid_lib
+
+    import sqlalchemy as sa
+
+    engine, m = _create_sqlite_fk_engine(tmp_path / "fk_reset.db")
     try:
         with engine.begin() as conn:
-            conn.execute(sa.insert(RoleModel).values(id=201, name="普通用户", code="USER", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
-            conn.execute(sa.insert(EnterpriseModel).values(
+            conn.execute(sa.insert(m["Role"]).values(id=201, name="普通用户", code="USER", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["Enterprise"]).values(
                 [
                     {"id": 1, "enterprise_code": "ENT-1", "name": "E2E企业甲", "status": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 2, "enterprise_code": "ENT-2", "name": "隔离-A", "status": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
-            conn.execute(sa.insert(UserModel).values(
+            conn.execute(sa.insert(m["User"]).values(
                 [
                     {"id": 12, "username": "adr_member", "password": "x", "name": "ADR成员", "status": 0, "is_superuser": False, "pwd_must_change": False, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 13, "username": "plain_user", "password": "x", "name": "普通用户", "status": 0, "is_superuser": False, "pwd_must_change": False, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
-            conn.execute(sa.insert(user_roles_table).values([{"user_id": 12, "role_id": 201}, {"user_id": 13, "role_id": 201}]))
-            conn.execute(sa.insert(SysUserWxBindingModel).values(
+            conn.execute(sa.insert(m["user_roles"]).values([{"user_id": 12, "role_id": 201}, {"user_id": 13, "role_id": 201}]))
+            conn.execute(sa.insert(m["WxBinding"]).values(
                 [
                     {"id": 91, "user_id": 12, "openid": "oid-12", "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 92, "user_id": 13, "openid": "oid-13", "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
-            conn.execute(sa.insert(BizTenantMemberModel).values(
+            conn.execute(sa.insert(m["TenantMember"]).values(
                 [
                     {"id": 21, "tenant_id": 1, "user_id": 12, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 25, "tenant_id": 2, "user_id": 13, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
-            conn.execute(sa.insert(BizTenantOwnerModel).values(id=81, tenant_id=1, member_id=21, version=1, uuid=uuid_lib.uuid4().hex, is_deleted=False))
-            conn.execute(sa.insert(BizTenantAdminModel).values(id=71, tenant_id=1, member_id=21, uuid=uuid_lib.uuid4().hex, is_deleted=False))
-            conn.execute(sa.insert(BizTenantAdminPermissionModel).values(id=61, tenant_id=1, admin_id=71, permission_code="tenant_member_manage", uuid=uuid_lib.uuid4().hex, is_deleted=False))
-            conn.execute(sa.insert(BizProjectModel).values(
+            conn.execute(sa.insert(m["TenantOwner"]).values(id=81, tenant_id=1, member_id=21, version=1, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["TenantAdmin"]).values(id=71, tenant_id=1, member_id=21, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["TenantAdminPerm"]).values(id=61, tenant_id=1, admin_id=71, permission_code="tenant_member_manage", uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["Project"]).values(
                 [
                     {"id": 31, "tenant_id": 1, "project_code": "P-1", "name": "基坑项目", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 32, "tenant_id": 2, "project_code": "P-2", "name": "主体项目", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
-            conn.execute(sa.insert(BizProjectMemberModel).values(id=41, tenant_id=1, project_id=31, member_id=21, role_code="SP", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
-            conn.execute(sa.insert(BizProjectMemberHazardModel).values(id=51, tenant_id=1, project_member_id=41, hazard_code="01", uuid=uuid_lib.uuid4().hex, is_deleted=False))
-            conn.execute(sa.insert(PlatNodeBaselineVersionModel).values(
+            conn.execute(sa.insert(m["ProjectMember"]).values(id=41, tenant_id=1, project_id=31, member_id=21, role_code="SP", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["ProjectMemberHazard"]).values(id=51, tenant_id=1, project_member_id=41, hazard_code="01", uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["BaselineVersion"]).values(
                 [
                     {"id": 101, "version_code": "E2E-v1", "name": "E2E基线", "status": 1, "node_count": 1, "v_count": 0, "p_count": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 102, "version_code": "E2E-shared", "name": "共享基线", "status": 1, "node_count": 1, "v_count": 0, "p_count": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
-            conn.execute(sa.insert(PlatStandardNodeModel).values(
+            conn.execute(sa.insert(m["StandardNode"]).values(
                 [
                     {"id": 111, "version_id": 101, "node_code": "A-1-1", "volume": 1, "seq": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "节点1", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 112, "version_id": 102, "node_code": "A-1-1", "volume": 1, "seq": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "节点2", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
-            conn.execute(sa.insert(BizTenantNodeExtModel).values(id=131, tenant_id=1, base_version_id=101, node_code="A-1-E1", volume=1, category_code="01", stage_code="01", capture_mode="P", process_name="扩展1", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
-            conn.execute(sa.insert(BizProjectBaselineLockModel).values(
+            conn.execute(sa.insert(m["TenantNodeExt"]).values(id=131, tenant_id=1, base_version_id=101, node_code="A-1-E1", volume=1, category_code="01", stage_code="01", capture_mode="P", process_name="扩展1", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["ProjectBaselineLock"]).values(
                 [
                     {"id": 121, "tenant_id": 1, "project_id": 31, "baseline_version_id": 101, "lock_version": 1, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                     {"id": 122, "tenant_id": 2, "project_id": 32, "baseline_version_id": 102, "lock_version": 1, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
@@ -667,11 +705,7 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
             ))
 
         with engine.begin() as conn:
-            dataset = {}
-            for spec in ri.inv.TABLE_SPECS:
-                if spec.table in {t.name for t in [*tables, user_roles_table]}:
-                    cols = ", ".join(spec.fetch_columns)
-                    dataset[spec.table] = [dict(r) for r in conn.execute(sa.text(f"SELECT {cols} FROM {spec.table}")).mappings()]
+            dataset, _missing = ri._fetch_dataset(conn, DB)
             plan = ri.build_reset_plan(dataset, seed_tables=seed_tables, prefixes=PREFIXES)
             deleted = ri.apply_deletes(conn, plan)
             assert deleted["biz_project_baseline_lock"] == 1
@@ -685,5 +719,120 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
             assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_node_baseline_version")).scalar_one() == 1
             assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_standard_node")).scalar_one() == 1
             assert conn.execute(sa.text("SELECT COUNT(*) FROM biz_project_baseline_lock")).scalar_one() == 1
+    finally:
+        engine.dispose()
+
+
+def test_soft_deleted_rows_real_sqlite_fk_and_guards(seed_tables, tmp_path):
+    """回归 R-C1：经真实 _fetch_dataset 在 PRAGMA foreign_keys=ON 下覆盖 4 类 is_deleted=1 场景。"""
+    import uuid as uuid_lib
+
+    import sqlalchemy as sa
+
+    engine, m = _create_sqlite_fk_engine(tmp_path / "fk_soft_deleted.db")
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.insert(m["Role"]).values(id=201, name="普通用户", code="USER", status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["Enterprise"]).values(
+                [
+                    {"id": 1, "enterprise_code": "ENT-1", "name": "E2E企业甲", "status": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 2, "enterprise_code": "ENT-2", "name": "隔离-A", "status": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 3, "enterprise_code": "ENT-3", "name": "E2E软删企业", "status": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                ]
+            ))
+            conn.execute(sa.insert(m["User"]).values(
+                [
+                    {"id": 12, "username": "adr_member", "password": "x", "name": "ADR成员", "status": 0, "is_superuser": False, "pwd_must_change": False, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 13, "username": "plain_user", "password": "x", "name": "普通用户", "status": 0, "is_superuser": False, "pwd_must_change": False, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    # 场景 2：测试命名用户仅被非测试企业的 is_deleted=1 成员行引用
+                    {"id": 14, "username": "adr_shared_soft", "password": "x", "name": "ADR软删冲突", "status": 0, "is_superuser": False, "pwd_must_change": False, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(m["user_roles"]).values([{"user_id": 12, "role_id": 201}, {"user_id": 13, "role_id": 201}, {"user_id": 14, "role_id": 201}]))
+            conn.execute(sa.insert(m["WxBinding"]).values(
+                [
+                    {"id": 91, "user_id": 12, "openid": "oid-12", "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    {"id": 92, "user_id": 14, "openid": "oid-14", "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(m["TenantMember"]).values(
+                [
+                    # 场景 1：测试企业下已软删成员
+                    {"id": 21, "tenant_id": 1, "user_id": 12, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    {"id": 26, "tenant_id": 3, "user_id": 12, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    # 场景 2：非测试企业含 is_deleted=1 成员行引用测试命名用户 14
+                    {"id": 23, "tenant_id": 2, "user_id": 14, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    {"id": 25, "tenant_id": 2, "user_id": 13, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(m["Project"]).values(
+                [
+                    # 场景 1：活跃/软删测试企业均含 is_deleted=1 子项目
+                    {"id": 31, "tenant_id": 1, "project_code": "P-1", "name": "E2E软删项目", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    {"id": 32, "tenant_id": 2, "project_code": "P-2", "name": "主体项目", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 33, "tenant_id": 3, "project_code": "P-3", "name": "E2E软删企业项目", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                ]
+            ))
+            conn.execute(sa.insert(m["ProjectMember"]).values(
+                [
+                    {"id": 41, "tenant_id": 1, "project_id": 31, "member_id": 21, "role_code": "SP", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    # 场景 4：非测试企业 biz_project_member 引用场景 2 中已软删的 biz_tenant_member(23)
+                    {"id": 42, "tenant_id": 2, "project_id": 32, "member_id": 23, "role_code": "JL", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(m["BaselineVersion"]).values(
+                [
+                    {"id": 101, "version_code": "E2E-soft-del", "name": "软删基线", "status": 1, "node_count": 1, "v_count": 0, "p_count": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    {"id": 102, "version_code": "E2E-soft-lock", "name": "软删锁引用基线", "status": 1, "node_count": 1, "v_count": 0, "p_count": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 104, "version_code": "E2E-soft-ext", "name": "软删扩展引用基线", "status": 1, "node_count": 1, "v_count": 0, "p_count": 1, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(m["StandardNode"]).values(
+                [
+                    {"id": 111, "version_id": 101, "node_code": "A-1-1", "volume": 1, "seq": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "节点1", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    {"id": 112, "version_id": 102, "node_code": "A-1-1", "volume": 1, "seq": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "节点2", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                    {"id": 114, "version_id": 104, "node_code": "A-1-1", "volume": 1, "seq": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "节点4", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
+                ]
+            ))
+            conn.execute(sa.insert(m["ProjectBaselineLock"]).values(
+                [
+                    {"id": 121, "tenant_id": 1, "project_id": 31, "baseline_version_id": 101, "lock_version": 1, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    # 场景 3a：非测试企业含 is_deleted=1 锁版本引用测试基线版本 102
+                    {"id": 122, "tenant_id": 2, "project_id": 32, "baseline_version_id": 102, "lock_version": 1, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                ]
+            ))
+            conn.execute(sa.insert(m["TenantNodeExt"]).values(
+                [
+                    {"id": 131, "tenant_id": 3, "base_version_id": 101, "node_code": "A-1-E1", "volume": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "扩展1", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                    # 场景 3b：非测试企业含 is_deleted=1 扩展引用测试基线版本 104
+                    {"id": 132, "tenant_id": 2, "base_version_id": 104, "node_code": "A-1-E2", "volume": 1, "category_code": "01", "stage_code": "01", "capture_mode": "P", "process_name": "扩展2", "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": True},
+                ]
+            ))
+
+        with engine.begin() as conn:
+            dataset, _missing = ri._fetch_dataset(conn, DB)
+            plan = ri.build_reset_plan(dataset, seed_tables=seed_tables, prefixes=PREFIXES)
+            assert plan.tenant_ids == (1, 3)
+            assert plan.user_ids == (12,)
+            assert plan.conflict_user_count == 1
+            assert plan.baseline_version_ids == (101,)
+            assert plan.conflict_baseline_version_count == 2
+            deleted = ri.apply_deletes(conn, plan)
+            assert deleted["plat_enterprise"] == 2
+            assert deleted["biz_project"] == 2
+            assert deleted["biz_tenant_member"] == 2
+            assert deleted["sys_user"] == 1
+            assert deleted["plat_node_baseline_version"] == 1
+
+        with engine.connect() as conn:
+            assert set(conn.execute(sa.text("SELECT id FROM plat_enterprise")).scalars()) == {2}
+            assert set(conn.execute(sa.text("SELECT id FROM biz_project")).scalars()) == {32}
+            assert set(conn.execute(sa.text("SELECT id FROM sys_user")).scalars()) == {13, 14}
+            assert set(conn.execute(sa.text("SELECT id FROM biz_tenant_member")).scalars()) == {23, 25}
+            assert set(conn.execute(sa.text("SELECT id FROM biz_project_member")).scalars()) == {42}
+            assert set(conn.execute(sa.text("SELECT id FROM plat_node_baseline_version")).scalars()) == {102, 104}
+            assert set(conn.execute(sa.text("SELECT id FROM plat_standard_node")).scalars()) == {112, 114}
+            assert set(conn.execute(sa.text("SELECT id FROM biz_project_baseline_lock")).scalars()) == {122}
+            assert set(conn.execute(sa.text("SELECT id FROM biz_tenant_node_ext")).scalars()) == {132}
     finally:
         engine.dispose()

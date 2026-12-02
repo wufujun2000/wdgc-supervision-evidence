@@ -14,7 +14,7 @@
 
 本规范区分两类事实：
 
-1. **当前已经实施的开发测试治理**：MySQL 测试库更名、开发密码轮换、Redis 开发测试编号切换，以及 compose 不再保存当前应用密码字面量。
+1. **当前已经实施的开发测试治理**：MySQL 测试库更名、开发密码轮换、Redis 开发测试编号切换，以及 compose 不再保存任何应用或 root 密码字面量（均强制引用环境变量），健康检查采用容器内 `MYSQL_PWD` 执行 `SELECT 1` 真实校验连通与凭据。
 2. **尚未实施的生产工作**：生产 MySQL、生产配置、生产凭证和生产 Redis 均未创建或开通。名称或编号预留不等于生产环境已经就绪。
 
 当前后端以 `--env=dev` 启动。本规范将该本地 `dev` 运行环境归入“开发测试环境”，不因配置键名为 `dev` 而将其视为正式生产环境。
@@ -42,6 +42,8 @@
 
 当前开发测试容器为 `wdgc-mysql`。该容器及现有数据卷均属于开发测试环境，不是生产部署资产。
 
+> **存量旧数据卷防坑提示（`wdgc-mysql-data`）**：`mysql:8.0` 官方镜像的 `MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD` 环境变量**仅在 `wdgc-mysql-data` 首次为空卷初始化时生效**。若本机已存在历史旧卷，仅修改 compose 或 `.env.dev` **不会**自动创建 `wdgc_supervision_test` 或更新容器内用户密码；须由开发者使用容器既有管理账号显式执行 `CREATE DATABASE` 与 `ALTER USER`（禁止擅自删卷以免误毁存量数据）。
+
 ### 3.2 Redis
 
 Redis 逻辑库使用整数编号，不支持 `_test` 库名后缀。
@@ -60,7 +62,7 @@ Redis 逻辑库使用整数编号，不支持 `_test` 库名后缀。
 | 配置 | 当前状态 | 治理要求 |
 | :--- | :--- | :--- |
 | `src/backend/env/.env.dev` | 本地开发测试配置，Git 忽略 | 保存当前开发测试实际配置和凭证，不提交、不复制到生产 |
-| `deploy/dev/docker-compose.yml` | 开发测试 compose，纳入 Git | 只保存可复现配置与环境变量引用，不保存当前应用密码字面量 |
+| `deploy/dev/docker-compose.yml` | 开发测试 compose，纳入 Git | 只保存可复现配置与强制环境变量引用，不保存任何应用或 root 密码字面量，健康检查亦无硬编码密码 |
 | 生产后端配置 | 未创建 | 独立准备、独立凭证、独立保管；不得由 `.env.dev` 复制生成 |
 | 生产部署配置 | 未创建 | 必须另行评审，不把 `deploy/dev` 当作生产 compose |
 
@@ -70,8 +72,9 @@ Redis 逻辑库使用整数编号，不支持 `_test` 库名后缀。
 
 - 入库文件只能包含配置结构、非秘密默认值和变量名。
 - 密码、Token、私钥及生产连接地址不得写入 Git、评审文档、日志或问题反馈。
-- 当前 compose 的应用密码通过 `DATABASE_PASSWORD` 环境变量注入，且没有密码默认值。
-- 当前应用密码只保存在被 Git 忽略的 `src/backend/env/.env.dev`，不得再写回 compose 或其他跟踪文件。
+- 当前 compose 的应用密码（`DATABASE_PASSWORD`）与 root 密码（`MYSQL_ROOT_PASSWORD`）均通过 `${...:?...}` 强制环境变量引用注入，不提供密码默认值；健康检查通过容器内 `MYSQL_PWD` 执行 `SELECT 1`，避免命令行暴露或 `mysqladmin ping` 密码错假绿。
+- 本地使用 compose 时，须在被 Git 忽略的 `src/backend/env/.env.dev` 中同时配置 `DATABASE_PASSWORD` 与 `MYSQL_ROOT_PASSWORD`（后端 `Settings` 已配置 `extra="ignore"`，额外 Compose 变量不影响应用启动）。
+- 当前应用密码与 root 密码只保存在被 Git 忽略的 `src/backend/env/.env.dev`，不得再写回 compose 或其他跟踪文件。
 - 前端既有 `.env` 文件不属于本次治理对象，仍按各自既有边界处理，不读取、不修改、不混入提交。
 
 从仓库根目录执行开发测试 compose 命令时，必须显式加载该本地文件：
@@ -115,13 +118,14 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 
 1. 默认只读，仅执行必要的元数据与分类所需字段查询；仅在内存分类，不输出原始行；
 2. 按系统种子、业务基线、测试前缀分类统计；默认前缀 `E2E`/`ADR`/`R2`，其余前缀可由 `--test-prefix` 追加；
-3. 不输出密码、Token、个人信息明细、`openid` 或未脱敏业务数据；
+3. 不输出密码、Token、个人信息明细、`openid` 或未脱敏业务数据；脚本专用同步引擎显式设置 `echo=False`/`echo_pool=False`，即使开启 `DATABASE_ECHO=True` 也不会打印主键 ID 或破坏 JSON 输出；
 4. 连接现有数据库执行前须确认目标环境，防止误连生产；
 5. 盘点结果只用于治理决策，不自动删除或修复数据。
 
 ### 6.2 测试库重置脚本（已实现并适配 `2a6fb39`；从未执行）
 
 - 脚本已编写并同步适配 15 步依赖安全的 子→父 删除顺序（配套聚焦测试 `src/backend/tests/test_reset_test_data.py`，仅以虚构数据与隔离 SQLite FK 测试验证）；**从未对真实库执行**。
+- 物理行统计与冲突守卫口径：因脚本执行物理 `DELETE`，`_fetch_dataset` 读取**全量物理行（含 `is_deleted=1` 软删除行）**用于评估外键依赖、冲突守卫与计划/保留计数，从而避免软删子行/软删引用触发外键失败或级联误删（与 `data_inventory.py` 仅统计 `is_deleted=0` 有效行的口径不同）；同步引擎同样显式禁用 `echo=False`/`echo_pool=False`。
 - 范围：仅删除被正面识别为测试数据的对象——默认 `E2E`/`ADR`/`R2` 及 `--test-prefix` 追加前缀命中的企业/用户/基线版本、经 `tenant_id` 链归属测试企业的 `biz_*` 行（含 `biz_project_baseline_lock`、`biz_tenant_node_ext`）、待删测试用户的角色关联与微信绑定（`sys_user_wx_binding`）、待删测试基线版本下的 `plat_standard_node`；按 15 步依赖安全 子→父 顺序在单事务内执行，失败整体回滚。
 - 这不是整库清空：`system_seed`、`business_baseline` 与 `unclassified`（含未命中前缀的手工测试数据）以及 append-only 审计表（`plat_owner_transfer_audit`、`plat_identity_audit`）一律保留；测试命名用户被非测试/未判定租户引用时跳过（`shared_user_skipped`），测试命名基线版本被非测试/未判定租户锁版本或扩展引用时跳过该版本及其标准节点（`shared_baseline_version_skipped`）。
 - 默认 dry-run 只输出聚合计数：`src/backend/.venv/bin/python scripts/reset_test_data.py`（仓库根目录，backend venv 解释器）；实际删除须同时 `--execute --confirm wdgc_supervision_test`；仅支持 dev，prod/staging/错误库名在连接前拒绝。
@@ -177,7 +181,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - [ ] `wdgc_supervision` 不存在，且未作为生产空库预先创建。
 - [ ] 后端有效 Redis 配置为 DB 2。
 - [ ] 未清理、迁移或复制 DB 1 的历史键。
-- [ ] compose 不含当前应用密码字面量，当前密码不出现在跟踪文件 diff 中。
+- [ ] compose 不含任何应用或 root 密码字面量（含健康检查），当前密码不出现在跟踪文件 diff 中。
 - [ ] compose 可通过 `--env-file src/backend/env/.env.dev` 完成配置解析。
 - [ ] MySQL、Redis 健康检查通过，且未发生未经授权的数据变更。
 

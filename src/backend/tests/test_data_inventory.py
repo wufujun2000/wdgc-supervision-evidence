@@ -376,19 +376,47 @@ def test_target_guard_rejects_non_mysql():
 
 
 def test_main_prod_without_flag_fails_before_connect(monkeypatch, capsys):
-    """CLI 生产保护：未显式 --allow-production 时 fail closed，且不创建连接。"""
-    import types
+    """CLI 生产保护（R-M1）：未显式 --allow-production 时在 _load_backend 前直接拒绝，不读 env 也不连库。"""
 
-    fake_settings = types.SimpleNamespace(
-        DATABASE_NAME="wdgc_supervision", DATABASE_TYPE="mysql", DATABASE_PASSWORD="x"
-    )
+    def forbidden_loader():
+        raise AssertionError("缺失 --allow-production 时不得加载后端配置或创建连接")
 
-    def fake_engine_factory():  # 被调用即失败：证明守卫先于连接
-        raise AssertionError("守卫失败前不得创建连接")
-
-    monkeypatch.setattr(di, "_load_backend", lambda: (fake_settings, fake_engine_factory))
+    monkeypatch.setattr(di, "_load_backend", forbidden_loader)
     assert di.main(["--env", "prod"]) == 2
     assert "--allow-production" in capsys.readouterr().err
+
+
+def test_cli_prod_without_flag_fails_before_backend_subprocess():
+    """真实子进程边界：--env prod 缺 --allow-production 时应明确报错提示参数，而非报配置/导入异常。"""
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), "--env", "prod"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 2
+    assert "--allow-production" in proc.stderr
+
+
+def test_build_script_sync_engine_forces_echo_false(capsys):
+    """回归 R-M2：即便 Settings.DATABASE_ECHO=True，脚本同步引擎也必须显式禁用 SQL echo 且不触 app.core.database。"""
+    import types
+
+    import sqlalchemy as sa
+
+    fake_settings = types.SimpleNamespace(
+        DB_URI="sqlite:///:memory:",
+        DATABASE_ECHO=True,
+        ECHO_POOL=True,
+        POOL_RECYCLE=1800,
+    )
+    engine = di.build_script_sync_engine(fake_settings)
+    try:
+        assert engine.echo is False
+        assert getattr(engine.pool, "_echo", False) is False
+        with engine.connect() as conn:
+            assert conn.execute(sa.text("SELECT 1")).scalar_one() == 1
+        assert capsys.readouterr().out == ""
+    finally:
+        engine.dispose()
 
 
 def test_output_contains_no_sensitive_detail(seed_tables):

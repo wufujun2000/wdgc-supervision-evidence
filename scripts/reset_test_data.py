@@ -15,7 +15,9 @@
 - 仅支持 dev：``--env`` 仅接受 dev；连接前校验库名/驱动，连接后核对
   ``SELECT DATABASE()``；prod/staging/错误库名一律在连接前拒绝。
 - 删除在**单个事务**内按依赖安全的 子→父 顺序执行，任一步失败整体回滚。
-  冲突守卫：
+  因执行物理 DELETE，脚本按**全量物理行（含 ``is_deleted=1`` 软删除行）**评估
+  外键依赖、冲突守卫与计划/保留计数（与 ``data_inventory.py`` 仅统计
+  ``is_deleted=0`` 有效行的口径不同）。冲突守卫：
   1. 测试命名用户若同时被非测试/未判定租户引用，跳过该用户并计入
      ``shared_user_skipped``（其在测试租户内的成员行仍随租户链删除）；
   2. 测试命名基线版本若同时被非测试/未判定租户的 ``biz_project_baseline_lock``
@@ -119,6 +121,7 @@ REPORT_NOTES: tuple[str, ...] = (
     "plat_owner_transfer_audit 与 plat_identity_audit 为 append-only 审计且无 FK 约束，测试租户审计行有意保留。",
     "Redis 不在本脚本范围：DB2 键清理与 DB1 历史键处置须单独决策，DB1 永不可由本脚本触碰。",
     "默认 dry-run 不写库；实际执行须 --execute --confirm wdgc_supervision_test，且仍须取得用户当次明确授权。",
+    "重置脚本执行物理 DELETE，按全量物理行（含 is_deleted=1 软删除行）评估外键引用、冲突守卫与计划/保留计数，与 data_inventory.py 仅统计 is_deleted=0 有效行的口径不同。",
     "输出仅聚合计数与冲突/保留汇总，不含密码、连接串、openid 或行级明细。",
 )
 
@@ -366,7 +369,8 @@ def render_table(report: Mapping[str, Any]) -> str:
         f"共享基线版本（已保留）: {report['conflicts']['shared_baseline_version_skipped']}",
         f"保留：仅成员链用户 {report['preserved']['membership_only_user']}；"
         f"未判定/种子/其他行 {report['preserved']['unclassified_or_other_rows']}（未触碰）",
-        "说明: 非整库清空；未命中前缀≠可删除；实际执行需 --execute --confirm "
+        "说明: 非整库清空；未命中前缀≠可删除；按物理行（含 is_deleted=1）计划与计数，"
+        "与盘点有效行口径不同；实际执行需 --execute --confirm "
         f"{DEV_DATABASE_NAME} 及用户当次单独授权；Redis 重置另行决策。",
     ]
     return "\n".join(lines)
@@ -418,27 +422,39 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _fetch_dataset(conn: Any, database: str) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
-    """经既有连接取数（复用 inventory 表规格；仅硬编码标识符 SELECT 与元数据查询）。"""
+def _list_existing_tables(conn: Any, database: str) -> set[str]:
+    """查询目标库已存在的表名（MySQL/FakeConn 走 information_schema；SQLite 兼容测试直查 sqlite_master）。"""
     from sqlalchemy import text
 
-    dataset: dict[str, list[dict[str, Any]]] = {}
-    missing: list[str] = []
-    existing = {
+    if getattr(getattr(conn, "dialect", None), "name", "mysql") == "sqlite":
+        return {
+            row[0]
+            for row in conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            )
+        }
+    return {
         row[0]
         for row in conn.execute(
             text("SELECT table_name FROM information_schema.tables WHERE table_schema = :db"),
             {"db": database},
         )
     }
+
+
+def _fetch_dataset(conn: Any, database: str) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
+    """经既有连接读取全量物理行（含 is_deleted=1，确保物理 DELETE 与 FK 冲突守卫基于真实物理引用；无 WHERE 过滤）。"""
+    from sqlalchemy import text
+
+    dataset: dict[str, list[dict[str, Any]]] = {}
+    missing: list[str] = []
+    existing = _list_existing_tables(conn, database)
     for spec in inv.TABLE_SPECS:
         if spec.table not in existing:
             missing.append(spec.table)
             continue
         columns = ", ".join(spec.fetch_columns)
         sql = f"SELECT {columns} FROM {spec.table}"
-        if spec.soft_delete:
-            sql += " WHERE is_deleted = 0"
         dataset[spec.table] = [dict(row) for row in conn.execute(text(sql)).mappings()]
     return dataset, missing
 

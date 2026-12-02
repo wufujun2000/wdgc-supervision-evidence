@@ -35,7 +35,7 @@
 ==========
 - 默认 ``--env dev``，仅允许库名 ``wdgc_supervision_test``；``--env prod`` 必须
   同时显式 ``--allow-production`` 且库名为 ``wdgc_supervision``，否则 fail closed。
-- 连接仅在真实盘点路径创建（复用 backend Settings 与 create_sync_engine）；
+- 连接仅在真实盘点路径创建（复用 backend Settings 并构造显式 ``echo=False`` 的同步引擎）；
   连接后先核对 ``SELECT DATABASE()``，再 ``SET SESSION TRANSACTION READ ONLY``；
   全部查询为硬编码标识符的 SELECT 与 information_schema 元数据查询，
   无任意 SQL、写操作、迁移或初始化。
@@ -272,6 +272,14 @@ def resolve_prefixes(cli_prefixes: Sequence[str]) -> tuple[str, ...]:
     return validate_prefixes((*DEFAULT_TEST_PREFIXES, *cli_prefixes))
 
 
+def ensure_inventory_invocation(environment: str, allow_production: bool) -> None:
+    """加载后端/连接前守卫（fail closed）：未知环境或 prod 缺 --allow-production 直接拒绝。"""
+    if environment not in ("dev", "prod"):
+        raise InventoryError(f"未知目标环境 {environment!r}，仅支持 dev/prod，已拒绝")
+    if environment == "prod" and not allow_production:
+        raise InventoryError("生产盘点必须显式传入 --allow-production，已拒绝")
+
+
 def ensure_target_allowed(
     environment: str,
     allow_production: bool,
@@ -279,13 +287,10 @@ def ensure_target_allowed(
     database_type: str = "mysql",
 ) -> None:
     """目标环境守卫（fail closed）：任何不满足项直接拒绝，不创建连接。"""
-    if environment not in ("dev", "prod"):
-        raise InventoryError(f"未知目标环境 {environment!r}，仅支持 dev/prod，已拒绝")
+    ensure_inventory_invocation(environment, allow_production)
     if database_type != "mysql":
         raise InventoryError(f"盘点仅支持 MySQL 目标库，当前 DATABASE_TYPE={database_type!r}，已拒绝")
     if environment == "prod":
-        if not allow_production:
-            raise InventoryError("生产盘点必须显式传入 --allow-production，已拒绝")
         if database_name != PROD_DATABASE_NAME:
             raise InventoryError(
                 f"生产盘点要求库名为 {PROD_DATABASE_NAME!r}，当前配置不符，已拒绝"
@@ -636,16 +641,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_script_sync_engine(settings: Any) -> Any:
+    """构造治理脚本专用同步引擎：强制 echo=False/echo_pool=False，避免泄漏主键 ID 或破坏 JSON 输出。"""
+    from sqlalchemy import create_engine
+
+    return create_engine(
+        url=settings.DB_URI,
+        echo=False,
+        echo_pool=False,
+        pool_pre_ping=True,
+        pool_recycle=settings.POOL_RECYCLE,
+    )
+
+
 def _load_backend() -> tuple[Any, Any]:
-    """延迟加载后端配置与同步引擎工厂（仅真实盘点路径调用；会读取本地环境配置）。"""
+    """延迟加载后端 Settings 并返回 echo=False 同步引擎工厂（避免导入 app.core.database 触发模块级 async_engine）。"""
     if str(BACKEND_DIR) not in sys.path:
         sys.path.insert(0, str(BACKEND_DIR))
     try:
         from app.config.setting import settings
-        from app.core.database import create_sync_engine
     except Exception as exc:
         raise InventoryError(f"无法加载后端配置({type(exc).__name__})，请确认在仓库环境内运行") from exc
-    return settings, create_sync_engine
+    return settings, lambda: build_script_sync_engine(settings)
 
 
 def _fetch_dataset(engine: Any, database: str) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
@@ -684,6 +701,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings: Any = None
     try:
         prefixes = resolve_prefixes(args.test_prefix)  # 空/纯空白前缀在此 fail closed
+        # 加载后端配置前先校验 --env prod 必带 --allow-production（fail closed，避免提前读取 env/建引擎）
+        ensure_inventory_invocation(args.env, args.allow_production)
         # 后端 Settings 依 ENVIRONMENT 选择 env 文件；显式 --env 必须优先于进程
         # 环境变量并在导入 app.config.setting 前生效（--help 与纯导入不经过此路径）。
         os.environ["ENVIRONMENT"] = args.env

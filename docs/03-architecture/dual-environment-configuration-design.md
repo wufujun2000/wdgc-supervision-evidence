@@ -213,7 +213,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 
 1. 服务名、端口、卷名和网络只用于开发测试；
 2. MySQL 初始库名为 `wdgc_supervision_test`；
-3. 当前应用密码使用 `${DATABASE_PASSWORD:?...}` 强制变量引用，不提供秘密默认值；
+3. `MYSQL_PASSWORD`（`${DATABASE_PASSWORD:?...}`）与 `MYSQL_ROOT_PASSWORD`（`${MYSQL_ROOT_PASSWORD:?...}`）均强制使用环境变量引用、不提供密码默认值；健康检查通过容器内 `MYSQL_PWD` 执行 `SELECT 1`，不硬编码密码；本地 `src/backend/env/.env.dev` 须同时补充 `MYSQL_ROOT_PASSWORD`（后端 `Settings` 按 `extra="ignore"` 忽略，不影响应用加载）；
 4. 所有使用说明统一带 `--env-file src/backend/env/.env.dev`；
 5. 校验只使用 `config --quiet` 或其他不输出渲染秘密的方式，禁止把完整 `docker compose config` 输出贴入日志或评审。
 
@@ -273,7 +273,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - MySQL 连接的是 `wdgc_supervision_test`；
 - Redis 使用 DB 2；
 - HTTP 健康检查中 MySQL 与 Redis 均正常；
-- 当前密码不出现在治理文件和跟踪 diff 中。
+- 任何密码字面量（含开发应用密码与 root 密码）均不出现在治理文件、compose 健康检查和跟踪 diff 中。
 
 ### 10.2 生产配置验证（未来执行）
 
