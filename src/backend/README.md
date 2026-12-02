@@ -76,8 +76,8 @@ modules/<模块>/<子域>/
 本工程已从固定提交 `6828ba16a5c14fbce8479fe1b09b9e8d6ee540c2` 导入完整 FastapiAdmin 后端，保留 `main.py` / `create_app` 启动链及 `uv.lock`。本项目开发环境固定使用 **MySQL 8 + Redis 7**，不能用 SQLite 替代真实服务验收。
 
 1. 在仓库根目录准备项目本地工具链；工具与缓存只放在 `tmp/`，后端虚拟环境放在 `src/backend/.venv/`。已有全局 uv 时可直接使用，否则将本地 `tmp/bin/uv` 加入命令路径。
-2. 在用户明确授权后，于仓库根目录运行 `docker compose -f deploy/dev/docker-compose.yml up -d --wait mysql redis`，启动 MySQL `127.0.0.1:3307` 和 Redis `127.0.0.1:6380`。本次真实服务初始化与运行结果见 [FastapiAdmin 原生技术基线验收记录](../../docs/05-verification/fastapiadmin-baseline-acceptance.md)。
-3. 根据 `env/.env.example` 准备 `env/.env.dev`；本项目本地文件已配置数据库 `wdgc_supervision`、用户 `wdgc_app` 和端口 `8001`，真实密钥仅保留在被 Git 忽略的本地文件中。
+2. 在用户明确授权后，于仓库根目录运行 `docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml up -d --wait mysql redis`，启动 MySQL `127.0.0.1:3307` 和 Redis `127.0.0.1:6380`。本次真实服务初始化与运行结果见 [FastapiAdmin 原生技术基线验收记录](../../docs/05-verification/fastapiadmin-baseline-acceptance.md)。若本机已存在旧 `wdgc-mysql-data` 卷，请留意镜像环境变量仅对空卷首次初始化生效，勿直接删卷，需按需在库内用既有账号手动 `CREATE DATABASE` / `ALTER USER`。
+3. 根据 `env/.env.example` 准备 `env/.env.dev`；本项目本地文件已配置测试数据库 `wdgc_supervision_test`、用户 `wdgc_app` 和端口 `8001`；通过 `deploy/dev/docker-compose.yml` 启动容器时还须在本地 `env/.env.dev` 中补充 `MYSQL_ROOT_PASSWORD`（后端 `Settings` 按 `extra="ignore"` 忽略额外变量，不影响后端启动）；无后缀名称 `wdgc_supervision` 仅预留给未来生产库；Redis DB 1 仅预留给未来生产环境，开发测试使用 DB 2。真实密钥仅保留在被 Git 忽略的本地文件中。
 4. 在本目录执行 `uv sync --extra mysql`，再执行 `uv run main.py run --env=dev`。首次启动会自动初始化数据库表与基础数据；接口文档为 `http://127.0.0.1:8001/docs`。
 5. 不依赖项目 MySQL/Redis 的检查使用 `uv run --no-sync pytest -q` 与 `uv run --no-sync ruff check --no-fix .`；类型检查配置面向 Basedpyright，可执行 `uv tool run --from basedpyright basedpyright --pythonpath .venv/bin/python`。上游测试通过隔离 SQLite 和内存 Redis 运行，不代表 MySQL/Redis 集成验收。
 

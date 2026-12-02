@@ -11,6 +11,8 @@
 | 当前需求版本 | PRD v2.4 基线冻结版（2026-11-16 冻结），技术基线搭建与前端原型开发的当前需求基线 | `02-prd/PRD_v2.4_基线冻结版.md` |
 | 当前架构版本 | 总体架构 v1.5 基线冻结版，技术基线已确定并开始搭建 | `03-architecture/system-architecture-design.md` |
 | 当前身份权限决策 | ADR-001 已拍板：统一账号、租户成员、项目成员；企业拥有者唯一且可原子移交；企业管理员按可委托权限授权；项目角色按项目任命 | `03-architecture/ADR-001-tenant-identity-and-authorization.md` |
+| 当前环境治理 | 开发测试 MySQL/Redis 命名与配置边界已确认；生产环境尚未初始化 | `03-architecture/environment-isolation-and-production-initialization.md` |
+| 当前双环境配置结构 | 结构设计完成；生产配置实例未创建，生产正式配置来源约定为部署平台进程环境变量 | `03-architecture/dual-environment-configuration-design.md` |
 | 节点结构 | 347 条基线记录、347 个唯一 `node_uid` | `04-baseline-data/hazard_nodes_seed.json` |
 | 标准字段 | 24 个标准编号字段、30 个内部扩展列 | `04-baseline-data/metadata_and_forms_dictionary.json` |
 | 校审人工输入 | 独立保存专家决定，生成器按节点与源指纹合并，重跑不覆盖 | `04-baseline-data/source_review_decisions.json` |
@@ -55,6 +57,8 @@ docs/
 | :--- | :--- |
 | `system-architecture-design.md` | 当前总体技术架构。说明 FastapiAdmin 主骨架、RuoYi-FastAPI 能力借鉴、一后端三前端、多租户、项目权限、文件证据治理、离线采集和实施路线 |
 | `ADR-001-tenant-identity-and-authorization.md` | **当前身份权限决策基线（2026-11-22 已拍板）**。统一登录账号、租户成员与项目成员三层模型；规定企业拥有者唯一持有人、企业管理员授权、所有权原子移交和项目角色任命。其决策范围内的旧口径以本 ADR 为准 |
+| `environment-isolation-and-production-initialization.md` | **当前环境隔离与上线初始化规范（2026-11-29）**。规定 MySQL/Redis 开发测试命名、配置凭证边界、测试到生产的唯一晋升路径、生产空库初始化及未授权禁止事项；明确生产尚未初始化 |
+| `dual-environment-configuration-design.md` | **当前双环境配置结构设计**。盘点 Settings 配置域，规定 dev/prod 配置来源与加载优先级、Git 跟踪边界、compose 与后端加载差异、前端公开值、秘密生命周期和验证路径；结构设计完成，生产配置实例未创建 |
 | `rbac-framework-comparison-report.md` | 框架选型及源码核验报告。用于理解技术选型过程、权限模型和版本锁定依据；其中涉及版本与能力的结论应结合锁定源码复核 |
 
 新增技术选型时，应先检查现有架构，不得绕开技术负责人另行决定数据库、前端、移动端或证据存储方案。涉及账号、租户授权、企业拥有者或项目任命时，必须先核对 ADR-001。

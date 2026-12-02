@@ -98,7 +98,7 @@ uv sync
 在用户明确许可 Docker 操作后，本机 Linux 才可执行：
 
 ```bash
-docker compose -f deploy/dev/docker-compose.yml --profile with-nginx up -d nginx
+docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml --profile with-nginx up -d nginx
 ```
 
 当前仅完成静态配置与 YAML 校验，未启动 Docker，也未实测 Nginx、HMR 或 WebSocket。
@@ -172,8 +172,12 @@ git -C vendor/RuoYi-FastAPI checkout 7f7c66d373b6b344899961a42249ff51285cd865
 获得用户当次明确许可后，在仓库根目录执行：
 
 ```bash
-docker compose -f deploy/dev/docker-compose.yml up -d --wait mysql redis
+docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml up -d --wait mysql redis
 ```
+
+> **本地密钥与存量旧卷说明**：
+> 1. 执行 compose 前，须确认被 Git 忽略的 `src/backend/env/.env.dev` 已包含 `DATABASE_PASSWORD` 与 `MYSQL_ROOT_PASSWORD`（后端 `Settings` 已配置 `extra="ignore"`，不影响应用加载）；
+> 2. `mysql:8.0` 官方镜像的 `MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD` **仅在 `wdgc-mysql-data` 首次为空卷初始化时生效**。若本机已有存量旧卷，仅修改 compose 与 `.env.dev` 不会自动创建 `wdgc_supervision_test` 或更新容器内用户密码，需使用既有管理账号在库内显式执行 `CREATE DATABASE` 与 `ALTER USER`（按第〇章红线，不得擅自删卷以免误毁存量数据）。
 
 ### 5.3 初始化后端环境
 
@@ -187,7 +191,7 @@ uv sync --extra mysql
 ### 5.4 环境自检
 
 ```bash
-docker compose -f deploy/dev/docker-compose.yml ps
+docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.yml ps
 uv run --no-sync python --version
 uv run --no-sync python -c "import fastapi, sqlalchemy, redis; print('backend deps ok')"
 ```
