@@ -203,6 +203,7 @@ async def _run_interleave(kind: str) -> None:
             async with sessions() as db:
                 await db.execute(sa.text("DELETE FROM biz_tenant_admin_permission WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_admin WHERE tenant_id = :tid"), {"tid": tenant_id})
+                await db.execute(sa.text("DELETE FROM plat_identity_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM plat_owner_transfer_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_owner WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_member WHERE tenant_id = :tid"), {"tid": tenant_id})
@@ -313,6 +314,7 @@ async def test_mysql_cross_target_transfers_share_version_and_single_winner(test
         TenantRequestContext.clear()
         if tenant_id is not None:
             async with sessions() as db:
+                await db.execute(sa.text("DELETE FROM plat_identity_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM plat_owner_transfer_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_owner WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_member WHERE tenant_id = :tid"), {"tid": tenant_id})
@@ -419,6 +421,7 @@ async def test_mysql_old_owner_grant_scope_recomputed_after_transfer(test_client
             async with sessions() as db:
                 await db.execute(sa.text("DELETE FROM biz_tenant_admin_permission WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_admin WHERE tenant_id = :tid"), {"tid": tenant_id})
+                await db.execute(sa.text("DELETE FROM plat_identity_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM plat_owner_transfer_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_owner WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_member WHERE tenant_id = :tid"), {"tid": tenant_id})
@@ -495,6 +498,7 @@ async def test_mysql_native_write_rechecks_first_owner_creation(test_client) -> 
             disable_task.cancel()
         if tenant_id is not None:
             async with sessions() as db:
+                await db.execute(sa.text("DELETE FROM plat_identity_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM plat_owner_transfer_audit WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_owner WHERE tenant_id = :tid"), {"tid": tenant_id})
                 await db.execute(sa.text("DELETE FROM biz_tenant_member WHERE tenant_id = :tid"), {"tid": tenant_id})

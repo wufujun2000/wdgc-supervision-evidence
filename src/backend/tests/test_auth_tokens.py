@@ -12,7 +12,11 @@ from app.modules.system.auth.service import LoginService
 
 
 class Redis:
-    def __init__(self): self.store = {}; self.deleted = []; self.expired = []
+    def __init__(self):
+        self.store = {}
+        self.deleted = []
+        self.expired = []
+
     def __await__(self): return iter(())
 
 
@@ -22,7 +26,8 @@ class RedisCURD:
     async def get(self, key): return self.redis.store.get(key)
     async def delete(self, *keys):
         self.redis.deleted.extend(keys)
-        for k in keys: self.redis.store.pop(k, None)
+        for k in keys:
+            self.redis.store.pop(k, None)
     async def expire(self, key, expire): self.redis.expired.append((key, expire))
 
 
@@ -55,14 +60,16 @@ async def test_create_token(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_refresh_success_and_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_token(monkeypatch)
     import app.modules.system.auth.service as mod
-    redis = Redis(); sid = "s1"
+    redis = Redis()
+    sid = "s1"
     redis.store["user_session:" + sid] = json.dumps({"user_id": 1})
     redis.store["refresh_token:" + sid] = "old-refresh"
     monkeypatch.setattr(mod, "decode_access_token", lambda token: SimpleNamespace(is_refresh=True, sub=sid))
     out = await LoginService.refresh_token(object(), redis, "old-refresh")
     assert out.access_token == "tok-access"
     # 重放：存储中的 refresh 与新传入不一致，删除会话
-    redis.store["user_session:s1"] = json.dumps({"user_id": 1}); redis.store["refresh_token:s1"] = "new"
+    redis.store["user_session:s1"] = json.dumps({"user_id": 1})
+    redis.store["refresh_token:s1"] = "new"
     with pytest.raises(CustomException, match="失效"):
         await LoginService.refresh_token(object(), redis, "old-refresh")
     assert "user_session:s1" in redis.deleted
@@ -90,3 +97,30 @@ async def test_logout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "decode_access_token", lambda token: SimpleNamespace(sub=None))
     with pytest.raises(CustomException):
         await LoginService.logout(redis, "x")
+
+
+def test_jwt_payload_jti_prevents_same_exp_token_collision() -> None:
+    """C3：相同 sub/is_refresh/exp 签发出的 JWT 必须因随机 jti 而比特不同，且兼容无 jti 旧令牌解码。"""
+    from datetime import UTC, datetime, timedelta
+
+    import jwt
+
+    from app.config.setting import settings
+    from app.core.base_schema import JWTPayloadSchema
+    from app.core.security import create_access_token, decode_access_token
+
+    fixed_exp = datetime.now(UTC) + timedelta(days=7)
+    tok1 = create_access_token(JWTPayloadSchema(sub="same-session", is_refresh=True, exp=fixed_exp))
+    tok2 = create_access_token(JWTPayloadSchema(sub="same-session", is_refresh=True, exp=fixed_exp))
+    assert tok1 != tok2
+    p1 = decode_access_token(tok1)
+    p2 = decode_access_token(tok2)
+    assert p1.jti != p2.jti
+
+    legacy = jwt.encode(
+        {"sub": "legacy-session", "is_refresh": True, "exp": int(fixed_exp.timestamp())},
+        key=settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    decoded_legacy = decode_access_token(legacy)
+    assert decoded_legacy.sub == "legacy-session" and decoded_legacy.jti

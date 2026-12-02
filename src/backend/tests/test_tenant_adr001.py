@@ -52,12 +52,20 @@ def _grant(client: TestClient, headers: dict, member_id: int, permissions: list[
     return client.post("/tenant/admins", json={"member_id": member_id, "permissions": permissions}, headers=headers)
 
 
-def _transfer_tenant(client: TestClient, headers: dict, member_id: int, reason="移交测试"):
-    return client.post("/tenant/owner/transfer", json={"target_member_id": member_id, "reason": reason, "confirm": True}, headers=headers)
+def _transfer_tenant(client: TestClient, headers: dict, member_id: int, reason="移交测试", password="Abc123!x"):
+    return client.post(
+        "/tenant/owner/transfer",
+        json={"target_member_id": member_id, "reason": reason, "confirm": True, "password": password},
+        headers=headers,
+    )
 
 
-def _transfer_platform(client: TestClient, headers: dict, tenant_id: int, member_id: int, reason="平台移交"):
-    return client.post(f"/platform/enterprise/{tenant_id}/owner/transfer", json={"target_member_id": member_id, "reason": reason, "confirm": True}, headers=headers)
+def _transfer_platform(client: TestClient, headers: dict, tenant_id: int, member_id: int, reason="平台移交", password="admin123"):
+    return client.post(
+        f"/platform/enterprise/{tenant_id}/owner/transfer",
+        json={"target_member_id": member_id, "reason": reason, "confirm": True, "password": password},
+        headers=headers,
+    )
 
 
 def _members(client: TestClient, headers: dict, tenant_id: int) -> list[dict]:
@@ -120,7 +128,9 @@ class TestOwnerModel:
     def test_supplement_bind_keeps_single_owner(self, test_client: TestClient, auth_headers: dict, owner_env) -> None:
         ent = owner_env["ent"]
         uid, _, _ = _mk_user(test_client, auth_headers)
-        resp = test_client.post(f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid}, headers=auth_headers)
+        resp = test_client.post(
+            f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid, "reason": "补绑成员"}, headers=auth_headers
+        )
         assert resp.status_code < 300, resp.text
         assert resp.json()["data"]["is_owner"] is False
         assert len([m for m in _members(test_client, auth_headers, ent["id"]) if m["is_owner"]]) == 1
@@ -455,7 +465,9 @@ class TestReviewFixOwnership:
         resp = test_client.post("/platform/enterprise/create", json={"name": "停用账号开通", "admin_user_id": uid}, headers=auth_headers)
         assert resp.status_code == 403
         # 停用账号绑定 → 403（平台与租户两端）
-        assert test_client.post(f"/platform/enterprise/{owner_env['ent']['id']}/members", json={"user_id": uid}, headers=auth_headers).status_code == 403
+        assert test_client.post(
+            f"/platform/enterprise/{owner_env['ent']['id']}/members", json={"user_id": uid, "reason": "停用账号绑定"}, headers=auth_headers
+        ).status_code == 403
         assert test_client.post("/tenant/members", json={"user_id": uid}, headers=owner_env["owner_headers"]).status_code == 403
         # 软删账号租户绑定 → 404；停用统一账号的非 Owner 目标移交 → 403
         deleted_uid, _, _ = _mk_user(test_client, auth_headers)
@@ -494,7 +506,9 @@ class TestReviewFixOwnership:
         assert test_client.put("/system/role/permission", json={"role_ids": [role_id], "menu_ids": [menu_id], "data_scope": 3}, headers=auth_headers).json()["success"] is True
         assert test_client.put(f"/system/user/update/{uid}", json={"role_ids": [role_id]}, headers=auth_headers).json()["success"] is True
         # 加入租户 A（非 Owner），再冻结 A：平台处置仍应放行
-        assert test_client.post(f"/platform/enterprise/{ent_a['id']}/members", json={"user_id": uid}, headers=auth_headers).status_code < 300
+        assert test_client.post(
+            f"/platform/enterprise/{ent_a['id']}/members", json={"user_id": uid, "reason": "移交专员入组"}, headers=auth_headers
+        ).status_code < 300
         assert test_client.post(f"/platform/enterprise/freeze/{ent_a['id']}", headers=auth_headers).json()["success"] is True
 
         x_headers = _login(test_client, username, password)
@@ -506,11 +520,13 @@ class TestReviewFixOwnership:
         assert members_b.status_code == 200, members_b.text
         # B 目前只有 Owner，先补一名非 Owner 成员作为移交目标
         uid2, _, _ = _mk_user(test_client, auth_headers)
-        assert test_client.post(f"/platform/enterprise/{ent_b['id']}/members", json={"user_id": uid2}, headers=auth_headers).status_code < 300
+        assert test_client.post(
+            f"/platform/enterprise/{ent_b['id']}/members", json={"user_id": uid2, "reason": "补移交目标"}, headers=auth_headers
+        ).status_code < 300
         members_b = test_client.get(f"/platform/enterprise/{ent_b['id']}/members", headers=x_headers).json()["data"]
         target_b = next(m for m in members_b if not m["is_owner"])
         # 平台移交 B（X 属于 A 且 A 冻结，仍应成功）
-        resp = _transfer_platform(test_client, x_headers, ent_b["id"], target_b["id"])
+        resp = _transfer_platform(test_client, x_headers, ent_b["id"], target_b["id"], password=password)
         assert resp.status_code < 300, resp.text
         from conftest import _mock_redis_store
 
@@ -555,10 +571,12 @@ class TestReviewFixOwnership:
         # A 域专门权限账号对 B 的当前 Owner 发起冲突移交，审计仍读取 B 原 Owner。
         uid, username, password = _mk_user(test_client, auth_headers)
         _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
-        assert test_client.post(f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid}, headers=auth_headers).status_code < 300
+        assert test_client.post(
+            f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid, "reason": "跨租户审计用例"}, headers=auth_headers
+        ).status_code < 300
         x_headers = _login(test_client, username, password)
         x_reason = f"A到B失败-{uuid.uuid4().hex[:6]}"
-        assert _transfer_platform(test_client, x_headers, other["id"], other_member["id"], x_reason).status_code == 409
+        assert _transfer_platform(test_client, x_headers, other["id"], other_member["id"], x_reason, password=password).status_code == 409
         b_audit = test_client.get(f"/platform/enterprise/{other['id']}/owner-audit", headers=auth_headers).json()["data"]
         x_row = next(row for row in b_audit if row["reason"] == x_reason)
         assert x_row["result"] == "failed" and x_row["from_member_id"] == other_member["id"]
@@ -592,7 +610,7 @@ class TestReviewFixOwnership:
             test_client, auth_headers, uid, {"module_system:user:update", "module_system:user:patch", "module_system:user:delete"}
         )
         bound = test_client.post(
-            f"/platform/enterprise/{owner_env['ent']['id']}/members", json={"user_id": uid}, headers=auth_headers
+            f"/platform/enterprise/{owner_env['ent']['id']}/members", json={"user_id": uid, "reason": "原生保护用例"}, headers=auth_headers
         )
         assert bound.status_code < 300, bound.text
         headers = _login(test_client, username, password)
@@ -621,7 +639,7 @@ class TestReviewFixOwnership:
         """m-02：全空白原因服务端拒绝（422）。"""
         resp = test_client.post(
             "/tenant/owner/transfer",
-            json={"target_member_id": owner_env["member"]["id"], "reason": "   ", "confirm": True},
+            json={"target_member_id": owner_env["member"]["id"], "reason": "   ", "confirm": True, "password": "Abc123!x"},
             headers=owner_env["owner_headers"],
         )
         assert resp.status_code == 422
@@ -639,7 +657,11 @@ class TestReviewFixOwnership:
         target = _create_member(test_client, owner_headers, account=_account())
         assert test_client.post(f"/tenant/members/{target['id']}/disable", headers=owner_headers).status_code < 300
         platform_target = _create_member(test_client, owner_headers, account=_account())
-        assert test_client.post(f"/platform/enterprise/members/{platform_target['id']}/disable", headers=auth_headers).status_code < 300
+        assert test_client.post(
+            f"/platform/enterprise/members/{platform_target['id']}/disable",
+            json={"reason": "过期配置停用", "confirm": True},
+            headers=auth_headers,
+        ).status_code < 300
 
 
     async def test_transfer_vs_disable_never_disabled_owner(self, test_client: TestClient) -> None:

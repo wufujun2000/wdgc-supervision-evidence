@@ -10,6 +10,7 @@ import uuid
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common import error_codes
 from app.common.enums import RET, RedisInitKeyConfig
 from app.core.base_schema import AuthSchema, PageResultSchema
 from app.core.exceptions import CustomException
@@ -41,7 +42,11 @@ class EnterpriseService:
         raise CustomException(msg="仅平台管理员或所有权移交专员可读取", code=RET.FORBIDDEN.code)
 
     async def create(self, data: EnterpriseCreateSchema, redis: Redis) -> EnterpriseProvisionOutSchema:
-        """开通租户（ADR-001）：同事务完成企业＋首名成员＋唯一 Owner＋审计，失败整体回滚。"""
+        """开通租户（ADR-001）：同事务完成企业＋首名成员＋唯一 Owner＋审计，失败整体回滚。
+
+        DEC-002 入口①：绑定已有账号须过「在职单企业唯一校验」（账号行锁＋锁后复查），
+        冲突则整笔开通事务失败回滚，严禁生成无拥有者企业。
+        """
         self._require_superadmin()
         crud = EnterpriseCRUD(self.auth, self.db)
 
@@ -54,6 +59,9 @@ class EnterpriseService:
                 raise CustomException(msg="超级管理员账号禁止加入租户成员（超管走平台域）", code=RET.FORBIDDEN.code)
             if admin_user.status != 0:
                 raise CustomException(msg="绑定账号已停用，不能成为企业拥有者", code=RET.FORBIDDEN.code)
+            from app.modules.platform.member.service import ensure_single_active_membership
+
+            await ensure_single_active_membership(self.db, data.admin_user_id)
 
         enterprise_code = data.enterprise_code or f"ENT-{uuid.uuid4().hex[:8].upper()}"
         if await crud.get(enterprise_code=enterprise_code):
@@ -85,6 +93,10 @@ class EnterpriseService:
         member = await MemberCRUD(self.auth, self.db).create(
             data={"tenant_id": enterprise.id, "user_id": admin_user_id, "emp_no": None, "status": 0}
         )
+        # 一步新建账号路径同样过数据库兜底（新建账号无历史成员，正常不会命中）
+        from app.modules.platform.member.service import flush_or_conflict
+
+        await flush_or_conflict(self.db)
         await execute_owner_transfer(
             self.db,
             redis,
@@ -157,10 +169,25 @@ class EnterpriseService:
         return result
 
     async def unfreeze(self, id: int) -> EnterpriseOutSchema:
-        """解冻企业租户（status=1）；用户需重新登录（冻结时会话已清退）。"""
+        """解冻企业租户（status=1）；用户需重新登录（冻结时会话已清退）。
+
+        DEC-002 防死锁守卫：企业无有效拥有者（冻结光杆 Owner 已受控释放）时严禁直接解冻，
+        必须走原子操作「补设拥有者并解冻」。
+        """
         self._require_superadmin()
         crud = EnterpriseCRUD(self.auth, self.db)
         await crud.get_or_404(id=id, msg="企业租户不存在")
+        # 锁后当前读复查：与冻结释放/补设解冻共用企业行锁，避免并发产生「启用中无 Owner」企业
+        from app.modules.platform.member.service import get_current_owner_row, get_enterprise_status_row
+
+        await get_enterprise_status_row(self.db, id, for_update=True)
+        owner = await get_current_owner_row(self.db, id, for_update=True)
+        if not owner:
+            raise CustomException(
+                msg="企业无有效拥有者，禁止直接解冻，请使用「补设拥有者并解冻」原子操作",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.ENTERPRISE_OWNER_MISSING,
+            )
         await crud.update(id=id, data={"status": 1})
         result = await self.detail(id)
         await self.db.commit()

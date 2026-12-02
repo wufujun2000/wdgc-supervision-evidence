@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from fastapi import UploadFile
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.enums import RET
@@ -101,6 +102,8 @@ class UserService:
             raise CustomException(msg="不允许创建超级管理员")
         if await UserCRUD(self.auth, self.db).get(username=data.username):
             raise CustomException(msg="已存在相同用户名称的账号")
+        if data.mobile:
+            await self._ensure_mobile_available(self.db, data.mobile)
 
         if data.dept_id and not await DeptCRUD(self.auth, self.db).get(id=data.dept_id):
             raise CustomException(msg="该数据不存在")
@@ -179,6 +182,25 @@ class UserService:
         if len(allowed_ids) != len(ids):
             raise CustomException(msg="账号已成为企业拥有者，须先移交所有权后再停用/删除", code=RET.FORBIDDEN.code)
 
+    @staticmethod
+    async def _ensure_mobile_available(db, mobile: str, *, exclude_id: int | None = None) -> None:
+        """T-03：规范化手机号全平台唯一（友好预检；数据库唯一约束兜底并发）。
+
+        与 uq_sys_user_mobile 同口径：软删账号仍占用其手机号（与 username 唯一先例一致），
+        释放须先清空该账号手机号。
+        """
+        from app.common import error_codes
+
+        stmt = select(UserModel.id).where(UserModel.mobile == mobile)
+        if exclude_id is not None:
+            stmt = stmt.where(UserModel.id != exclude_id)
+        if (await db.execute(stmt)).scalars().first() is not None:
+            raise CustomException(
+                msg="该手机号已被其他账号使用",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.MOBILE_ALREADY_EXISTS,
+            )
+
     async def update(self, id: int, data: UserUpdateSchema) -> UserOutSchema:
         if data.username:
             if exist_user := await UserCRUD(self.auth, self.db).get(username=data.username):
@@ -186,9 +208,7 @@ class UserService:
                     raise CustomException(msg="更新失败，账号已存在")
 
         if data.mobile:
-            if exist_mobile := await UserCRUD(self.auth, self.db).get(mobile=data.mobile):
-                if exist_mobile.id != id:
-                    raise CustomException(msg="该数据已存在")
+            await self._ensure_mobile_available(self.db, data.mobile, exclude_id=id)
         if data.email:
             if exist_email := await UserCRUD(self.auth, self.db).get(email=data.email):
                 if exist_email.id != id:
@@ -350,7 +370,8 @@ class UserService:
         if data.status == 1:
             await self._assert_no_owner_after_write(data.ids)
 
-    async def change_password(self, data: UserChangePasswordSchema) -> UserOutSchema:
+    async def change_password(self, data: UserChangePasswordSchema, redis=None) -> UserOutSchema:
+        """修改本人密码：首次改密/常规改密后旧会话全部失效（评审 T-04），并解除强制改密标记。"""
         user_id = self.auth.user.id
         if not user_id:
             raise CustomException(msg="该数据不存在")
@@ -361,16 +382,52 @@ class UserService:
 
         new_password_hash = await PwdUtil.ahash_password(password=data.new_password)
         await UserCRUD(self.auth, self.db).change_password(id=user_id, password_hash=new_password_hash)
-        return await self.detail(id=user_id)
+        if user.pwd_must_change:
+            user.pwd_must_change = False
+            await self.db.flush()
+        result = await self.detail(id=user_id)
+        await self.db.commit()
+        # 旧会话（含本会话）全部失效，强制以新密码重新登录；同时清除防暴破计数/锁
+        if redis is not None:
+            from app.modules.platform.member.service import purge_user_sessions
+            from app.modules.system.auth.service import clear_password_failures
 
-    async def reset_password(self, data: ResetPasswordSchema) -> UserOutSchema:
+            await purge_user_sessions(redis, {user_id})
+            await clear_password_failures(redis, user.username)
+        return result
+
+    async def reset_password(self, data: ResetPasswordSchema, redis=None) -> UserOutSchema:
+        """系统用户管理重置密码：与受控重置对齐（强改密＋清旧会话＋解除锁定＋写身份审计）。"""
         user = await UserCRUD(self.auth, self.db).get_or_404(id=data.id)
         if user.is_superuser:
             raise CustomException(msg="超级管理员密码不能重置")
 
         new_password_hash = await PwdUtil.ahash_password(password=data.password)
         await UserCRUD(self.auth, self.db).change_password(id=data.id, password_hash=new_password_hash)
-        return await self.detail(id=data.id)
+        user.pwd_must_change = True
+        await self.db.flush()
+
+        from app.modules.platform.member.service import purge_user_sessions, write_identity_audit
+
+        operator_id = self.auth.user.id if getattr(self.auth, "user", None) else None
+        await write_identity_audit(
+            self.db,
+            event_type="password_reset",
+            source="platform",
+            operator_user_id=operator_id,
+            user_id=user.id,
+            reason="系统用户管理重置密码",
+            detail={"must_change_password": True, "sessions_purged": redis is not None, "channel": "system_user_reset"},
+        )
+        result = await self.detail(id=data.id)
+        await self.db.commit()
+        if redis is not None:
+            from app.modules.system.auth.service import clear_password_failures
+
+            if getattr(user, "username", None):
+                await clear_password_failures(redis, user.username)
+            await purge_user_sessions(redis, {user.id})
+        return result
 
     async def forget_password(self, data: UserForgetPasswordSchema) -> None:
         """接受忘记密码申请，但不根据用户名直接改密。
@@ -391,11 +448,13 @@ class UserService:
 
         create_data = UserCreateSchema(
             username=data.username,
-            password=await PwdUtil.ahash_password(password=data.password),
+            password=data.password,
+            email=data.email,
             name=data.name or data.username,
             status=0,
         )
         create_data_dict = create_data.model_dump(exclude_none=True, exclude={"role_ids", "position_ids"})
+        create_data_dict["password"] = await PwdUtil.ahash_password(password=data.password)
         new_user = await UserCRUD(self.auth, self.db).create(data=create_data_dict)
         if not new_user:
             raise CustomException(msg="注册失败")
@@ -517,7 +576,8 @@ class UserService:
                 "gender": self._import_gender(row.get("gender")),
                 "status": 0 if str(row["status"]).strip() == "正常" else 1,
                 "dept_id": dept_id,
-                "password": await PwdUtil.ahash_password(password=settings.PASSWORD_IMPORT_DEFAULT),
+                # 明文仅用于 schema 校验；落库前统一哈希（哈希串不可再走密码复杂度校验）
+                "password": settings.PASSWORD_IMPORT_DEFAULT,
             }
 
             exists_user = await UserCRUD(self.auth, self.db).get(username=user_data["username"])
@@ -526,23 +586,25 @@ class UserService:
                     return 0, f"第{row_num}行: 超级管理员不允许修改"
                 if update_support:
                     user_update_data = UserUpdateSchema(**user_data)
+                    update_payload = user_update_data.model_dump(exclude_unset=True)
+                    update_payload["password"] = await PwdUtil.ahash_password(password=settings.PASSWORD_IMPORT_DEFAULT)
                     if user_data["status"] == 1:
                         # C2：导入停用与 update/set_available 同守卫，禁止产生「账号已停用的在任 Owner」；
                         # 行级 SAVEPOINT 保证写后复核失败时本行更新回滚，不随整批提交
                         await self._reject_if_current_owner([exists_user.id])
                         async with self.db.begin_nested():
-                            await UserCRUD(self.auth, self.db).update(id=exists_user.id, data=user_update_data)
+                            await UserCRUD(self.auth, self.db).update(id=exists_user.id, data=update_payload)
                             await self._assert_no_owner_after_write([exists_user.id])
                     else:
-                        await UserCRUD(self.auth, self.db).update(id=exists_user.id, data=user_update_data)
+                        await UserCRUD(self.auth, self.db).update(id=exists_user.id, data=update_payload)
                     return 1, None
                 else:
                     return 0, f"第{row_num}行: 用户 {user_data['username']} 已存在"
             else:
                 user_create_schema = UserCreateSchema(**user_data)
-                new_user = await UserCRUD(self.auth, self.db).create(
-                    data=user_create_schema.model_dump(exclude_none=True, exclude={"role_ids", "position_ids"})  # type: ignore[arg-type]
-                )
+                create_payload = user_create_schema.model_dump(exclude_none=True, exclude={"role_ids", "position_ids"})
+                create_payload["password"] = await PwdUtil.ahash_password(password=settings.PASSWORD_IMPORT_DEFAULT)
+                new_user = await UserCRUD(self.auth, self.db).create(data=create_payload)  # type: ignore[arg-type]
                 await self._set_user_roles(user_ids=[new_user.id], role_ids=user_create_schema.role_ids or [])
                 await self._set_user_positions(user_ids=[new_user.id], position_ids=user_create_schema.position_ids or [])
                 return 1, None

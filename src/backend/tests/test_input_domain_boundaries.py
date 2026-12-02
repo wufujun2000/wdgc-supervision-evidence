@@ -12,7 +12,6 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.exceptions import CustomException
-
 from app.modules.system.dept.schema import DeptCreateSchema
 from app.modules.system.menu.schema import MenuCreateSchema
 from app.modules.system.notice.schema import NoticeCreateSchema
@@ -93,9 +92,12 @@ def test_user_fields_boundary(case: str, field: str, value: Any, ok: bool) -> No
         ("USER-PWD-001", "a1", False),
         ("USER-PWD-002", "123456", False),
         ("USER-PWD-003", "abcdef", False),
-        ("USER-PWD-004", "abc123", True),
+        # 统一口径（评审 T-04）：8~32 位且必须同时含大写、小写、数字
+        ("USER-PWD-004", "abc123", False),
         ("USER-PWD-005", "E2e@Test12345", True),
         ("USER-PWD-006", "A" * 128 + "1", False),
+        ("USER-PWD-007", "Abcdef12", True),
+        ("USER-PWD-008", "Abcdefgh", False),
     ],
 )
 def test_user_password_boundary(case: str, password: str, ok: bool) -> None:

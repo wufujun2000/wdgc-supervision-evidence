@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.enums import RET
 from app.core.exceptions import CustomException
 from app.core.tenant_context import TenantRequestContext
+from evidence_contract import CATEGORY_CODES
 
 # ── 角色模板（平台维护，租户不可发明） ──
 TENANT_ROLE_OWNER = "TENANT_OWNER"
@@ -38,8 +39,8 @@ OWNER_ONLY_PERMISSIONS: frozenset[str] = frozenset({"tenant_owner_transfer"})
 # 平台侧所有权移交专门权限标识（默认仅 SUPERADMIN；预留平台角色授予，不建菜单）
 PLATFORM_OWNER_TRANSFER_PERMISSION = "platform:owner:transfer"
 
-# 危大类别编码范围（与既有架构裁定 3 一致：01~12）
-HAZARD_CODES: frozenset[str] = frozenset(f"{i:02d}" for i in range(1, 13))
+# 危大类别编码范围（与 DEC-004 / evidence_contract.CATEGORY_CODES 同源：仅 01~11，不设第 12 类）
+HAZARD_CODES: frozenset[str] = frozenset(str(code) for code in CATEGORY_CODES)
 
 
 def validate_delegable_subset(codes: list[str], allowed: set[str] | frozenset[str]) -> None:

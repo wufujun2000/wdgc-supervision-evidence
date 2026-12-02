@@ -173,7 +173,9 @@ class TestProvisionLifecycle:
         # M-12：现任 Owner 不可直接停用，H-02 用例改用非 Owner 成员
         owner_uid, _, _ = _mk_user(test_client, auth_headers)
         ent = _provision(test_client, auth_headers, admin_user_id=owner_uid)
-        assert test_client.post(f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid}, headers=auth_headers).status_code < 300
+        assert test_client.post(
+            f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid, "reason": "H-02 用例补绑"}, headers=auth_headers
+        ).status_code < 300
         headers = _login(test_client, username, password)
 
         # 停用用户（sys_user 原生批量状态接口）
@@ -204,7 +206,9 @@ class TestBindingRules:
         assert page["total"] == 0
 
         ent = _provision(test_client, auth_headers)
-        resp = test_client.post(f"/platform/enterprise/{ent['id']}/members", json={"user_id": admin_id}, headers=auth_headers)
+        resp = test_client.post(
+            f"/platform/enterprise/{ent['id']}/members", json={"user_id": admin_id, "reason": "超管绑定拦截"}, headers=auth_headers
+        )
         assert resp.status_code == 403
         # 已有 Owner 不被影响，超管未进入成员列表
         members = test_client.get(f"/platform/enterprise/{ent['id']}/members", headers=auth_headers).json()["data"]
@@ -216,35 +220,49 @@ class TestBindingRules:
         uid, _, _ = _mk_user(test_client, auth_headers)
         ent = _provision(test_client, auth_headers)
         assert test_client.post(f"/platform/enterprise/freeze/{ent['id']}", headers=auth_headers).json()["data"]["status"] == 0
-        resp = test_client.post(f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid}, headers=auth_headers)
+        resp = test_client.post(
+            f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid, "reason": "冻结绑定拦截"}, headers=auth_headers
+        )
         assert resp.status_code == 403
         assert "冻结" in resp.json()["msg"]
         # 冻结绑定被拒绝，既有 Owner 成员不变
         assert len(test_client.get(f"/platform/enterprise/{ent['id']}/members", headers=auth_headers).json()["data"]) == 1
 
     def test_multi_tenant_membership_and_disable(self, test_client: TestClient, auth_headers: dict) -> None:
+        """DEC-002：历史可跨多企业、在职仅限单企业；同租户重复绑定 409；停用释放后可再绑定。"""
         uid, username, password = _mk_user(test_client, auth_headers)
         ent1 = _provision(test_client, auth_headers, admin_user_id=uid)
         ent2 = _provision(test_client, auth_headers)
 
-        # (tenant_id,user_id) 唯一：同账号可加入多个租户；同租户重复绑定 409
-        resp = test_client.post(f"/platform/enterprise/{ent2['id']}/members", json={"user_id": uid}, headers=auth_headers)
-        assert resp.status_code < 300, resp.text
-        resp = test_client.post(f"/platform/enterprise/{ent1['id']}/members", json={"user_id": uid}, headers=auth_headers)
+        # 在职单企业：已是 ent1 Owner 的账号绑定 ent2 → 409 稳定机器错误码；同租户重复绑定 409
+        resp = test_client.post(
+            f"/platform/enterprise/{ent2['id']}/members", json={"user_id": uid, "reason": "跨企业绑定"}, headers=auth_headers
+        )
+        assert resp.status_code == 409
+        assert resp.json()["error_code"] == "SINGLE_ACTIVE_ENTERPRISE_CONFLICT"
+        resp = test_client.post(
+            f"/platform/enterprise/{ent1['id']}/members", json={"user_id": uid, "reason": "重复绑定"}, headers=auth_headers
+        )
         assert resp.status_code == 409
 
         headers = _login(test_client, username, password)
         assert _snapshot(_token(headers))["tenant_id"] == ent1["id"]
-        # X-Tenant-Id 仅作选择，服务端校验归属：第二租户可访问，非成员租户 403
-        assert test_client.get("/tenant/members/list", headers={**headers, "X-Tenant-Id": str(ent2["id"])}).status_code == 200
+        # X-Tenant-Id 仅作选择，服务端校验归属：本租户可访问，非成员租户 403
+        assert test_client.get("/tenant/members/list", headers={**headers, "X-Tenant-Id": str(ent1["id"])}).status_code == 200
         assert test_client.get("/tenant/members/list", headers={**headers, "X-Tenant-Id": "999999"}).status_code == 403
 
         # 停用非 Owner 成员：status=1 且旧会话失效；不物理删除，历史成员记录保留
         uid2, username2, password2 = _mk_user(test_client, auth_headers)
-        assert test_client.post(f"/platform/enterprise/{ent1['id']}/members", json={"user_id": uid2}, headers=auth_headers).status_code < 300
+        assert test_client.post(
+            f"/platform/enterprise/{ent1['id']}/members", json={"user_id": uid2, "reason": "成员补绑"}, headers=auth_headers
+        ).status_code < 300
         member2_headers = _login(test_client, username2, password2)
         member2_id = next(m for m in test_client.get(f"/platform/enterprise/{ent1['id']}/members", headers=auth_headers).json()["data"] if m["user_id"] == uid2)["id"]
-        resp = test_client.post(f"/platform/enterprise/members/{member2_id}/disable", headers=auth_headers)
+        resp = test_client.post(
+            f"/platform/enterprise/members/{member2_id}/disable",
+            json={"reason": "离职停用释放", "confirm": True},
+            headers=auth_headers,
+        )
         assert resp.json()["success"] is True, resp.text
         target = next(m for m in test_client.get(f"/platform/enterprise/{ent1['id']}/members", headers=auth_headers).json()["data"] if m["id"] == member2_id)
         assert target["status"] == 1
@@ -255,8 +273,15 @@ class TestBindingRules:
         # Owner 不受影响，仍默认 ent1；停用记录仍在，重复绑定同租户 409
         renewed_owner = _login(test_client, username, password)
         assert _snapshot(_token(renewed_owner))["tenant_id"] == ent1["id"]
-        resp = test_client.post(f"/platform/enterprise/{ent1['id']}/members", json={"user_id": uid2}, headers=auth_headers)
+        resp = test_client.post(
+            f"/platform/enterprise/{ent1['id']}/members", json={"user_id": uid2, "reason": "重复绑定"}, headers=auth_headers
+        )
         assert resp.status_code == 409
+        # 停用释放后账号可加入其他企业（历史可跨多企业）
+        resp = test_client.post(
+            f"/platform/enterprise/{ent2['id']}/members", json={"user_id": uid2, "reason": "离职后新企业入职"}, headers=auth_headers
+        )
+        assert resp.status_code < 300, resp.text
 
     def test_non_superadmin_forbidden(self, test_client: TestClient, auth_headers: dict) -> None:
         _, username, password = _mk_user(test_client, auth_headers)
@@ -292,11 +317,15 @@ class TestBindingRules:
         assert test_client.post(f"/platform/enterprise/freeze/{ent['id']}", headers=headers).status_code == 403
         assert test_client.post(f"/platform/enterprise/unfreeze/{ent['id']}", headers=headers).status_code == 403
         assert test_client.get(f"/platform/enterprise/{ent['id']}/members", headers=headers).status_code == 403
-        assert test_client.post(f"/platform/enterprise/{ent['id']}/members", json={"user_id": 1}, headers=headers).status_code == 403
-        assert test_client.post("/platform/enterprise/members/1/disable", headers=headers).status_code == 403
+        assert test_client.post(
+            f"/platform/enterprise/{ent['id']}/members", json={"user_id": 1, "reason": "越权补绑"}, headers=headers
+        ).status_code == 403
+        assert test_client.post(
+            "/platform/enterprise/members/1/disable", json={"reason": "越权停用", "confirm": True}, headers=headers
+        ).status_code == 403
         assert test_client.post(
             f"/platform/enterprise/{ent['id']}/owner/transfer",
-            json={"target_member_id": 1, "reason": "越权移交", "confirm": True},
+            json={"target_member_id": 1, "reason": "越权移交", "confirm": True, "password": password},
             headers=headers,
         ).status_code == 403
         assert test_client.get(f"/platform/enterprise/{ent['id']}/owner-audit", headers=headers).status_code == 403

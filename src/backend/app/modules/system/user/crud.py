@@ -65,7 +65,7 @@ class UserCRUD(CRUDBase[UserModel, UserCreateSchema, UserUpdateSchema]):
         返回:
         - UserModel: 更新后的用户信息
         """
-        return await self.update(id=id, data=UserUpdateSchema(password=password_hash))
+        return await self.update(id=id, data={"password": password_hash})
 
     async def forget_password(self, id: int, password_hash: str) -> UserModel:
         """重置密码（与 change_password 逻辑相同）"""

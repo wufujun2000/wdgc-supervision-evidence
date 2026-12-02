@@ -5,7 +5,7 @@ SP（专监）必须绑定危大类别集合，SZ（总监）覆盖项目全部�
 任命停用保留历史，不改写历史证据中的当时角色与归属。
 """
 
-from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import TenantModelMixin, UserMixin
@@ -28,11 +28,16 @@ class BizProjectModel(TenantModelMixin, UserMixin):
 
 
 class BizProjectMemberModel(TenantModelMixin, UserMixin):
-    """项目成员任命（SZ 总监 / SP 专监 / SA 监理员，每成员每项目一条有效任命）。"""
+    """项目成员任命（SZ 总监 / SP 专监 / SA 监理员）。
+
+    T-08：每成员每项目同一时刻仅 1 条在任任命、每项目同一时刻至多 1 名在任 SZ，
+    由服务层「项目行锁＋锁后当前读复查」保证（换任/调岗先卸任再新建，历史卸任行保留快照）；
+    故不再使用 (project_id, member_id) 数据库唯一约束（它会把卸任历史行也挡在表外）。
+    """
 
     __tablename__: str = "biz_project_member"
     __table_args__ = (
-        UniqueConstraint("project_id", "member_id", name="uq_biz_project_member_project_member"),
+        Index("ix_biz_project_member_project_member", "project_id", "member_id"),
         {"comment": "项目成员任命表"},
     )
 
@@ -50,7 +55,7 @@ class BizProjectMemberModel(TenantModelMixin, UserMixin):
 
 
 class BizProjectMemberHazardModel(TenantModelMixin):
-    """专监在指定项目内负责的危大类别集合（01~12）。"""
+    """专监在指定项目内负责的危大类别集合（01~11）。"""
 
     __tablename__: str = "biz_project_member_hazard"
     __table_args__ = (
