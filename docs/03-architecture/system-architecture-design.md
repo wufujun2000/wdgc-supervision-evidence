@@ -1,3 +1,9 @@
+> [!WARNING]
+> **历史档案说明（2026-12-03 标注）**：本文档为 v1.5 原生底座冻结架构设计。其中提及的 **PRD v2.4、347 节点、12 危大类别、`shadcn/ui` 租户技术栈及 `docs/06-collaboration/` 协作流程**已由后续决议作废或迁移；当前权威开发口径请以：
+> - 协同仓 [`DEC-001`~`DEC-005`](../../../wdgc-supervision-evidence-collab/baseline/decisions/)（最高权威，含 215 标准节点/11 危大类、Ant Design 5 / wot-design-uni、极简四态节点闭环、删 `monitor_raw` 等）；
+> - 本仓 [`docs/03-architecture/ADR-001`](./ADR-001-tenant-identity-and-authorization.md) 与 [`ADR-002`](./ADR-002-evidence-contract-and-node-library.md)；
+> - B6 生成契约 [`docs/07-contracts/prd-v3-ch6-evidence-contract.md`](../07-contracts/prd-v3-ch6-evidence-contract.md) 与 [`docs/README.md`](../README.md) 为准。
+
 # 危大工程监理履职数字化证据链系统（`wdgc-supervision-evidence`）
 # 总体技术架构与基线融合设计说明书（v1.5 基线冻结版）
 

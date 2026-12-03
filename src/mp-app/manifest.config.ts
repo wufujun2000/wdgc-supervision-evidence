@@ -72,6 +72,12 @@ export default defineManifestConfig({
     usingComponents: true,
     darkmode: true,
     themeLocation: 'theme.json',
+    permission: {
+      'scope.userLocation': {
+        desc: '用于采集施工现场履职影像 GPS 位置元数据(B101)',
+      },
+    },
+    requiredPrivateInfos: ['getLocation'],
   },
   'app-harmony': {},
   'mp-harmony': {},
