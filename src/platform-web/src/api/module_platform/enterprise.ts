@@ -64,10 +64,27 @@ export const EnterpriseAPI = {
     });
   },
 
-  disableMember(memberId: number) {
+  disableMember(memberId: number, body: MemberDisableForm) {
     return request<ApiResponse>({
       url: `${API_PATH}/members/${memberId}/disable`,
       method: "post",
+      data: body,
+    });
+  },
+
+  reinstateMember(memberId: number, body: MemberReinstateForm) {
+    return request<ApiResponse<TenantMember>>({
+      url: `${API_PATH}/members/${memberId}/reinstate`,
+      method: "post",
+      data: body,
+    });
+  },
+
+  reinstateOwner(id: number, body: OwnerReinstateForm) {
+    return request<ApiResponse<TenantMember>>({
+      url: `${API_PATH}/${id}/owner/reinstate`,
+      method: "post",
+      data: body,
     });
   },
 
@@ -150,12 +167,30 @@ export interface TenantMember extends BaseType {
 export interface TenantMemberBindForm {
   user_id: number;
   emp_no?: string;
+  reason: string;
+}
+
+export interface MemberDisableForm {
+  reason: string;
+  confirm: true;
+}
+
+export interface MemberReinstateForm {
+  reason: string;
+}
+
+export interface OwnerReinstateForm {
+  user_id: number;
+  emp_no?: string;
+  reason: string;
+  confirm: true;
 }
 
 export interface OwnerTransferForm {
   target_member_id: number;
   reason: string;
   confirm: true;
+  password: string;
 }
 
 export interface OwnerTransferResult {

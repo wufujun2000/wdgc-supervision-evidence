@@ -141,6 +141,15 @@
                   </ElButton>
                   <ElButton
                     link
+                    type="warning"
+                    size="small"
+                    :disabled="row.is_superuser === true"
+                    @click="opCtx.onUnbindWx(row)"
+                  >
+                    解绑微信
+                  </ElButton>
+                  <ElButton
+                    link
                     type="danger"
                     size="small"
                     :disabled="row.is_superuser === true"
@@ -283,6 +292,32 @@
       :page-data="data"
       :selection-data="selectedRows"
     />
+
+    <!-- 受控重置密码结果一次性展示 -->
+    <FaDialog
+      v-model="resetResultVisible"
+      title="受控重置密码成功 · 仅显示一次"
+      form-mode="detail"
+      size="sm"
+      @close="resetResultVisible = false"
+    >
+      <ElAlert
+        type="warning"
+        :closable="false"
+        title="系统已生成一次性随机强密码并要求用户首次登录强制修改，同时已清退全部旧会话与锁定状态。请立即复制并线下安全交付。"
+      />
+      <div class="mt-4 flex flex-col gap-3">
+        <ElInput :model-value="resetResultInfo.username" readonly>
+          <template #prepend>目标账号</template>
+        </ElInput>
+        <ElInput :model-value="resetResultInfo.new_password" readonly>
+          <template #prepend>一次性新密码</template>
+          <template #append>
+            <ElButton @click="copyResetPassword">复制</ElButton>
+          </template>
+        </ElInput>
+      </div>
+    </FaDialog>
   </div>
 </template>
 
@@ -299,6 +334,7 @@ import { useAppStore } from "@stores";
 import { DeviceEnum } from "@/enums/settings/device.enum";
 import { confirmToggleStatus } from "@/hooks/core/useConfirm";
 
+import PlatformUserAdminAPI from "@/api/module_platform/userAdmin";
 import UserAPI, {
   type UserForm,
   type UserInfo,
@@ -373,6 +409,7 @@ function buildUserRowActions(
   row: UserInfo,
   ctx: {
     onResetPwd: (row: UserInfo) => void;
+    onUnbindWx: (row: UserInfo) => void;
     onDetail: (id: number) => void;
     onEdit: (id: number) => void;
     onDelete: (id: number, name: string) => void;
@@ -390,6 +427,18 @@ function buildUserRowActions(
       run: () => {
         if (sys) return;
         ctx.onResetPwd(row);
+      },
+    },
+    {
+      key: "unbindWx",
+      label: "解绑微信",
+      artType: "more",
+      icon: "ri:wechat-line",
+      perm: "module_system:user:update",
+      disabled: sys,
+      run: () => {
+        if (sys) return;
+        ctx.onUnbindWx(row);
       },
     },
     {
@@ -645,24 +694,70 @@ const faTableRef = ref<{ elTableRef?: { clearSelection: () => void } } | null>(n
 const { selectedRows, selectedIds, batchDeleting, onTableSelectionChange } =
   useTableSelection<UserInfo>();
 
+const resetResultVisible = ref(false);
+const resetResultInfo = ref({ username: "", new_password: "" });
+
+async function copyResetPassword() {
+  try {
+    await navigator.clipboard?.writeText(resetResultInfo.value.new_password);
+    ElMessage.success("已复制一次性新密码");
+  } catch {
+    ElMessage.warning("复制失败，请手动选择复制");
+  }
+}
+
 async function handleResetPassword(row: UserInfo) {
+  if (!row.id) return;
   try {
     const { value } = await ElMessageBox.prompt(
-      `请输入用户【${row.username ?? ""}】的新密码`,
-      "重置密码",
+      `请输入为用户【${row.username ?? ""}】受控重置密码的原因（将自动生成 12 位一次性强密码并清退全部会话）：`,
+      "受控重置密码",
       {
-        confirmButtonText: "确定",
+        confirmButtonText: "确认重置",
         cancelButtonText: "取消",
-        inputType: "password",
-        inputErrorMessage: "请输入密码",
+        inputPattern: /\S+/,
+        inputErrorMessage: "请填写重置原因",
         draggable: true,
       }
     );
-    if (!value || value.length < 6) {
-      ElMessage.warning("密码至少需要6位字符，请重新输入");
-      return;
+    const res = await PlatformUserAdminAPI.resetPassword(row.id, {
+      reason: value.trim(),
+      confirm: true,
+    });
+    const payload = res.data?.data;
+    if (payload?.new_password) {
+      resetResultInfo.value = {
+        username: payload.username ?? row.username ?? "",
+        new_password: payload.new_password,
+      };
+      resetResultVisible.value = true;
+    } else {
+      ElMessage.success("受控重置密码成功");
     }
-    await UserAPI.resetUserPassword(row.id!, { password: value });
+  } catch {
+    // 用户取消
+  }
+}
+
+async function handleUnbindWx(row: UserInfo) {
+  if (!row.id) return;
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `请输入为用户【${row.username ?? ""}】解绑微信 OpenID 的原因（解绑后小程序会话立即清退）：`,
+      "平台解绑微信",
+      {
+        confirmButtonText: "确认解绑",
+        cancelButtonText: "取消",
+        inputPattern: /\S+/,
+        inputErrorMessage: "请填写解绑原因",
+        draggable: true,
+      }
+    );
+    await PlatformUserAdminAPI.unbindWx(row.id, {
+      reason: value.trim(),
+      confirm: true,
+    });
+    ElMessage.success("解绑微信成功");
   } catch {
     // 用户取消
   }
@@ -686,6 +781,7 @@ async function deleteUserRow(id: number, name: string) {
 
 const opCtx = {
   onResetPwd: handleResetPassword,
+  onUnbindWx: handleUnbindWx,
   onDetail: (id: number) => void handleOpenDialog("detail", id),
   onEdit: (id: number) => void handleOpenDialog("update", id),
   onDelete: deleteUserRow,
@@ -862,7 +958,11 @@ const rules = reactive({
   ],
   password: [
     { required: true, message: "请输入密码", trigger: "blur" },
-    { min: 6, message: "密码不能少于6位", trigger: "blur" },
+    {
+      pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,32}$/,
+      message: "密码需为 8~32 位且同时包含大小写字母和数字",
+      trigger: "blur",
+    },
   ],
   gender: [{ required: false, message: "请选择性别", trigger: "blur" }],
   email: [

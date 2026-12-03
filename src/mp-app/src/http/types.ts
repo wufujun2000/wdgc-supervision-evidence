@@ -15,7 +15,7 @@ export interface HttpRequestResult<T> {
   requestTask: UniApp.RequestTask
 }
 
-// 通用响应格式（兼容 msg + message 字段）
+// 通用响应格式（兼容 msg + message 字段 + error_code 稳定机器错误码）
 export interface IResponse<T = any> {
   code: number
   data: T
@@ -23,7 +23,16 @@ export interface IResponse<T = any> {
   message?: string
   status_code: number
   success: boolean
+  error_code?: string | null
   [key: string]: any // 允许额外属性
+}
+
+/** HTTP / 业务接口异常结构，透传 error_code 与原始响应体 */
+export interface ApiError extends Error {
+  statusCode?: number
+  error_code?: string | null
+  rawData?: IResponse
+  __toasted?: boolean
 }
 
 // 分页请求参数

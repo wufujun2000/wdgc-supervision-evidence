@@ -103,14 +103,17 @@ const AuthAPI = {
 
   /**
    * 微信小程序手机号快速登录
-   * 用户点击<button open-type="getPhoneNumber">后，回调 e.detail.code 发送给后端
-   * 后端通过 getuserphonenumber API 直接获取手机号（2023+ 新方案，无需 AES 解密）
-   * @param data 手机号登录数据
-   * @param data.code getPhoneNumber 回调返回的动态令牌 code
-   * @returns JWT 登录结果
+   * 用户点击<button open-type="getPhoneNumber">后，回调 e.detail.code，同时通过 uni.login 拿 login_code 一并提交给后端
    */
   wxPhoneLogin(data: WxPhoneLoginData): Promise<LoginResult> {
     return http.Post(`${AUTH_BASE_URL}/wx-phone-login`, data, { meta: { ignoreAuth: true, authRole: 'visitor' } })
+  },
+
+  /**
+   * 绑定微信 openid（账号密码复核后建立双向唯一绑定）
+   */
+  wxBind(data: WxBindData): Promise<void> {
+    return http.Post(`${AUTH_BASE_URL}/wx-bind`, data, { meta: { ignoreAuth: true, authRole: 'visitor' } })
   },
 
   /**
@@ -145,6 +148,15 @@ export interface LoginResult {
   refresh_token: string
   token_type: string
   expires_in: number
+  user_info?: {
+    id?: number
+    username?: string
+    name?: string
+    avatar?: string
+    is_superuser?: boolean
+    must_change_password?: boolean
+    mobile?: string
+  }
 }
 
 /** 验证码信息（滑块模式：img_base 为空字符串） */
@@ -167,9 +179,17 @@ export interface WxLoginData {
   avatar?: string
 }
 
-/** 微信手机号登录数据（2023+ 新方案：仅传 code） */
+/** 微信手机号登录数据（须同时提交 phone code 与 uni.login login_code） */
 export interface WxPhoneLoginData {
   code: string
+  login_code: string
+}
+
+/** 微信 openid 账密绑定参数 */
+export interface WxBindData {
+  code: string
+  username: string
+  password: string
 }
 
 /** 小程序码生成参数 */

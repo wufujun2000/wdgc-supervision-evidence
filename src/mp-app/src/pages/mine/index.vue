@@ -91,8 +91,12 @@ async function handleSubmitPassword() {
     toast.warning(t('common.form.newPasswordRequired'))
     return
   }
-  if (passwordForm.new_password.length < 6) {
-    toast.warning(t('account.newLength'))
+  if (passwordForm.new_password.length < 8 || passwordForm.new_password.length > 32) {
+    toast.warning('新密码长度需为 8~32 位')
+    return
+  }
+  if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(passwordForm.new_password)) {
+    toast.warning('新密码须同时包含大小写字母和数字')
     return
   }
   if (!passwordForm.confirm_password) {
@@ -113,6 +117,9 @@ async function handleSubmitPassword() {
     })
     toast.success(t('account.success'))
     showPasswordDialog.value = false
+    // 改密后服务端已清退全部旧会话：仅清空本地存储并重登，不调 logout 避免多余 401
+    userStore.clearAll()
+    uni.reLaunch({ url: '/pages/login/index' })
   }
   catch {
     // http 层已统一错误提示

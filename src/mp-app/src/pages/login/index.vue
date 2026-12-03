@@ -1,11 +1,13 @@
 <script lang="ts" setup>
 import type { FormSchema } from '@wot-ui/ui/components/wd-form/types'
-import type { CaptchaInfo, LoginFormData, OAuthProvider } from '@/api/module_system/auth'
+import type { CaptchaInfo, LoginFormData } from '@/api/module_system/auth'
+import type { ApiError } from '@/http/types'
 import { onLoad } from '@dcloudio/uni-app'
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AuthAPI from '@/api/module_system/auth'
 import { useI18nNavTitle } from '@/composables/useI18nNavTitle'
+import { useWxLogin } from '@/composables/useWxLogin'
 import { REMEMBER_ME_KEY } from '@/constants'
 import { useConfigStore } from '@/store/configStore'
 import { useUserStore } from '@/store/userStore'
@@ -20,6 +22,7 @@ const sliderCaptchaRef = ref<{ reset?: () => void }>()
 const loading = ref(false)
 const userStore = useUserStore()
 const configStore = useConfigStore()
+const { wxLogin, wxPhoneLogin, wxBindAndLogin } = useWxLogin()
 const redirect = ref('/pages/index/index')
 
 /** 规范化 BASE_URL（保证以 / 结尾），用于拼接静态资源路径：H5 下避免 base '/app' 拼出 /appstatic/xxx */
@@ -54,8 +57,8 @@ const loginSchema: FormSchema = {
       errors.push({ path: ['username'], message: t('login.usernameLength') })
     if (!password)
       errors.push({ path: ['password'], message: t('common.form.passwordRequired') })
-    else if (password.length < 6 || password.length > 20)
-      errors.push({ path: ['password'], message: t('login.passwordLength') })
+    else if (password.length < 6 || password.length > 32)
+      errors.push({ path: ['password'], message: '密码长度需为 6~32 位' })
     return errors
   },
 }
@@ -203,8 +206,10 @@ async function handleSubmit() {
     }
     uni.reLaunch({ url: redirect.value })
   }
-  catch {
-    uni.showToast({ title: t('login.loginFailed'), icon: 'none', duration: 2500 })
+  catch (error) {
+    const apiErr = error as ApiError | undefined
+    if (!apiErr?.__toasted)
+      uni.showToast({ title: apiErr?.message || t('login.loginFailed'), icon: 'none', duration: 2500 })
     // 登录失败后自动刷新验证码并重置滑块
     if (captchaState.enable)
       getLoginCaptcha()
@@ -214,38 +219,82 @@ async function handleSubmit() {
   }
 }
 
-/** 跳转注册页 */
-function goRegister() {
-  uni.navigateTo({ url: '/pages/login/register/index' })
-}
+// #ifdef MP-WEIXIN
+const showWxBindDialog = ref(false)
+const wxBindSubmitting = ref(false)
+const wxBindForm = reactive({
+  account: '',
+  password: '',
+})
 
-/** 跳转忘记密码页 */
-function goForget() {
-  uni.navigateTo({ url: '/pages/login/forget/index' })
-}
-
-/** 第三方 OAuth 登录 */
-async function handleOAuth(provider: OAuthProvider) {
+async function handleWxQuickLogin() {
+  if (loading.value)
+    return
+  loading.value = true
   try {
-    const result = await AuthAPI.getOAuthLoginUrl(provider)
-    if (result?.url) {
-      // #ifdef H5
-      window.location.href = result.url
-      // #endif
-      // #ifdef MP-WEIXIN
-      uni.setClipboardData({
-        data: result.url,
-        success: () => {
-          uni.showToast({ title: t('login.oauthCopyTip'), icon: 'none' })
-        },
-      })
-      // #endif
-    }
+    await wxLogin()
+    uni.reLaunch({ url: redirect.value })
   }
-  catch {
-    uni.showToast({ title: t('login.oauthFailed'), icon: 'none' })
+  catch (error) {
+    const apiErr = error as ApiError | undefined
+    if (apiErr?.error_code === 'WX_OPENID_UNBOUND') {
+      wxBindForm.account = loginFormData.username || ''
+      wxBindForm.password = ''
+      showWxBindDialog.value = true
+      return
+    }
+    if (!apiErr?.__toasted)
+      uni.showToast({ title: apiErr?.message || t('login.loginFailed'), icon: 'none', duration: 2500 })
+  }
+  finally {
+    loading.value = false
   }
 }
+
+async function handleWxPhoneLogin(e: { detail?: { errMsg?: string, code?: string } }) {
+  if (loading.value || e?.detail?.errMsg !== 'getPhoneNumber:ok' || !e.detail.code)
+    return
+  loading.value = true
+  try {
+    await wxPhoneLogin(e.detail.code)
+    uni.reLaunch({ url: redirect.value })
+  }
+  catch (error) {
+    const apiErr = error as ApiError | undefined
+    if (apiErr?.error_code === 'WX_OPENID_UNBOUND') {
+      showWxBindDialog.value = true
+      return
+    }
+    if (!apiErr?.__toasted)
+      uni.showToast({ title: apiErr?.message || t('login.loginFailed'), icon: 'none', duration: 2500 })
+  }
+  finally {
+    loading.value = false
+  }
+}
+
+async function handleSubmitWxBind() {
+  const account = wxBindForm.account.trim()
+  if (!account || !wxBindForm.password) {
+    uni.showToast({ title: '请输入登录账号/手机号与密码', icon: 'none' })
+    return
+  }
+  wxBindSubmitting.value = true
+  try {
+    await wxBindAndLogin(account, wxBindForm.password)
+    showWxBindDialog.value = false
+    uni.reLaunch({ url: redirect.value })
+  }
+  catch (error) {
+    const apiErr = error as ApiError | undefined
+    if (!apiErr?.__toasted)
+      uni.showToast({ title: apiErr?.message || '绑定失败', icon: 'none' })
+  }
+  finally {
+    wxBindSubmitting.value = false
+  }
+}
+// #endif
 </script>
 
 <template>
@@ -313,12 +362,11 @@ async function handleOAuth(provider: OAuthProvider) {
           />
         </wd-form-item>
 
-        <!-- 记住密码 + 忘记密码 -->
+        <!-- 记住密码（一期停用自助找回与公网注册，账号开通与重置联系管理员） -->
         <view class="login-options">
           <wd-checkbox v-model="loginFormData.remember" size="18px">
             {{ t('login.remember') }}
           </wd-checkbox>
-          <wd-text class="forgot-link" :text="t('login.forgot')" type="primary" @click="goForget" />
         </view>
 
         <!-- Submit -->
@@ -331,52 +379,69 @@ async function handleOAuth(provider: OAuthProvider) {
         >
           {{ loading ? t('login.submitting') : t('login.submit') }}
         </wd-button>
+
+        <!-- #ifdef MP-WEIXIN -->
+        <view class="wx-login-section mt-3 flex flex-col gap-2">
+          <wd-button
+            type="success"
+            plain
+            block
+            :loading="loading"
+            @click="handleWxQuickLogin"
+          >
+            微信快捷登录（已绑定账号）
+          </wd-button>
+          <wd-button
+            plain
+            block
+            open-type="getPhoneNumber"
+            :loading="loading"
+            @getphonenumber="handleWxPhoneLogin"
+          >
+            微信手机号快速登录
+          </wd-button>
+        </view>
+        <!-- #endif -->
       </wd-form>
     </view>
 
-    <!-- OAuth Login -->
-    <view class="oauth-section">
-      <wd-divider>{{ t('login.thirdParty') }}</wd-divider>
-      <wd-grid :column="4" clickable :gutter="10">
-        <!-- WeChat -->
-        <wd-grid-item @click="handleOAuth('wechat')">
-          <view class="oauth-btn__icon" style="background: #07C160">
-            <image class="oauth-btn__iconify" src="/static/icons/wechat.svg" />
-          </view>
-          <wd-text class="oauth-btn__label" :text="t('login.wechat')" />
-        </wd-grid-item>
-
-        <!-- QQ -->
-        <wd-grid-item @click="handleOAuth('qq')">
-          <view class="oauth-btn__icon" style="background: #12B7F5">
-            <image class="oauth-btn__iconify" src="/static/icons/qq.svg" />
-          </view>
-          <wd-text class="oauth-btn__label" :text="t('login.qq')" />
-        </wd-grid-item>
-
-        <!-- Gitee -->
-        <wd-grid-item @click="handleOAuth('gitee')">
-          <view class="oauth-btn__icon" style="background: #C71D23">
-            <image class="oauth-btn__iconify" src="/static/icons/gitee.svg" />
-          </view>
-          <wd-text class="oauth-btn__label" :text="t('login.gitee')" />
-        </wd-grid-item>
-
-        <!-- GitHub -->
-        <wd-grid-item @click="handleOAuth('github')">
-          <view class="oauth-btn__icon" style="background: #24292F">
-            <image class="oauth-btn__iconify" src="/static/icons/github.svg" />
-          </view>
-          <wd-text class="oauth-btn__label" :text="t('login.github')" />
-        </wd-grid-item>
-      </wd-grid>
-    </view>
-
-    <!-- Footer -->
-    <view class="login-footer">
-      <wd-text class="login-footer__text" :text="t('login.noAccount')" />
-      <wd-text class="login-footer__link" :text="t('login.toRegister')" type="primary" @click="goRegister" />
-    </view>
+    <!-- #ifdef MP-WEIXIN -->
+    <wd-popup
+      v-model="showWxBindDialog"
+      position="bottom"
+      round
+      :z-index="1100"
+      custom-style="padding-bottom: env(safe-area-inset-bottom);"
+    >
+      <view class="px-4 pb-5 pt-4">
+        <view class="mb-2 text-center text-4 font-bold">
+          首次微信登录需绑定账号
+        </view>
+        <view class="mb-4 text-center text-3 text-gray-500">
+          请输入企业分配的账号或手机号及登录密码完成身份核验与微信绑定（高权限管理账号仅限账号密码登录）
+        </view>
+        <wd-input
+          v-model="wxBindForm.account"
+          label="账号/手机"
+          clearable
+          placeholder="请输入账号或手机号"
+        />
+        <view class="h-3" />
+        <wd-input
+          v-model="wxBindForm.password"
+          label="登录密码"
+          show-password
+          clearable
+          placeholder="请输入登录密码"
+        />
+        <view class="mt-4">
+          <wd-button type="primary" round block :loading="wxBindSubmitting" @click="handleSubmitWxBind">
+            绑定并登录
+          </wd-button>
+        </view>
+      </view>
+    </wd-popup>
+    <!-- #endif -->
   </view>
 </template>
 

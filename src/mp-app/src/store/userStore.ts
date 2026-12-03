@@ -106,8 +106,8 @@ export const useUserStore = defineStore('appUserInfo', {
       return this.handleLogin(() => AuthAPI.wxLogin(data), '微信')
     },
 
-    // 微信手机号快速登录（2023+ 新方案：仅传 code）
-    async wxPhoneLogin(data: { code: string }): Promise<LoginResult> {
+    // 微信手机号快速登录（同时传递 phone code 与 uni.login login_code）
+    async wxPhoneLogin(data: { code: string, login_code: string }): Promise<LoginResult> {
       return this.handleLogin(() => AuthAPI.wxPhoneLogin(data), '微信手机号')
     },
 

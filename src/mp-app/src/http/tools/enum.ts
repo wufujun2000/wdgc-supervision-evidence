@@ -27,6 +27,10 @@ export enum HttpStatus {
   NOT_FOUND = 404,
   METHOD_NOT_ALLOWED = 405,
   REQUEST_TIMEOUT = 408,
+  CONFLICT = 409,
+  PAYLOAD_TOO_LARGE = 413,
+  UNPROCESSABLE_ENTITY = 422,
+  TOO_MANY_REQUESTS = 429,
   INTERNAL_SERVER_ERROR = 500,
   NOT_IMPLEMENTED = 501,
   BAD_GATEWAY = 502,
@@ -65,6 +69,18 @@ export function ShowMessage(status: number | string): string {
       break
     case 408:
       message = '请求超时(408)'
+      break
+    case 409:
+      message = '资源状态冲突(409)'
+      break
+    case 413:
+      message = '上传文件过大(413)'
+      break
+    case 422:
+      message = '请求参数校验失败(422)'
+      break
+    case 429:
+      message = '请求过于频繁(429)'
       break
     case 500:
       message = '服务器错误(500)'
