@@ -7,7 +7,7 @@
 from enum import StrEnum
 
 # 契约版本：任何字典/字段/命名/留存规则变更必须递增，生成物携带该版本号防漂移。
-CONTRACT_VERSION = "2026-12-01-d1"
+CONTRACT_VERSION = "2026-12-03-dec005-v2"
 
 # ---------------------------------------------------------------------------
 # 危大工程类别（B002）：仅 01~11 与 00，不设第 12 类（DEC-003 §二.3）
@@ -81,7 +81,8 @@ class MediaKind(StrEnum):
 MEDIA_EXTENSIONS: dict[MediaKind, tuple[str, ...]] = {
     MediaKind.PHOTO: ("JPG",),
     MediaKind.VIDEO: ("MP4",),
-    MediaKind.PAPER: ("pdf",),  # 源文约定纸质扫描件小写 .pdf，影像大写 .JPG/.MP4
+    # DEC-005：一期纸质单据统一小程序现场相机翻拍照片归档(.JPG)，同时兼容已扫描 .pdf 历史/外部文件
+    MediaKind.PAPER: ("JPG", "pdf"),
 }
 
 # ---------------------------------------------------------------------------

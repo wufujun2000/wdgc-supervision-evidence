@@ -32,7 +32,7 @@ _RETENTION_LABEL_TO_CONTRACT: dict[str, tuple[bool, bool, int | None]] = {
     # label: (auto_delete_forbidden, permanent_archive, post_completion_years)
     "lifecycle_plus_5y_and_permanent_archive": (True, True, None),
     "lifecycle_plus_5y_option_b": (True, False, None),
-    "post_completion_3y": (False, False, 3),
+    "post_completion_3y": (True, False, 3),
 }
 
 

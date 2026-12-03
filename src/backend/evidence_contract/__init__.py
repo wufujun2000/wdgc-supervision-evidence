@@ -37,9 +37,11 @@ from evidence_contract.dictionaries import (
 from evidence_contract.fields import FIELD_DICTIONARY, FieldDef, FieldGroup
 from evidence_contract.naming import (
     ANY_NODE_CODE_PATTERN,
+    DOC_NO_PATTERN,
     EXT_NODE_CODE_PATTERN,
     NODE_CODE_PATTERN,
     PROJECT_CODE_PATTERN,
+    SHOT_TIME_SEGMENT_PATTERN,
     T00_NODE_CODE,
     build_media_filename,
     build_media_relpath,
@@ -72,6 +74,7 @@ __all__ = [
     "CATEGORY_DIRS",
     "CONTRACT_VERSION",
     "CaptureMode",
+    "DOC_NO_PATTERN",
     "DUTY_ROLE_RANK",
     "DutyRole",
     "EXT_NODE_CODE_PATTERN",
@@ -88,6 +91,7 @@ __all__ = [
     "PROJECT_CODE_PATTERN",
     "RetentionClass",
     "RetentionDecision",
+    "SHOT_TIME_SEGMENT_PATTERN",
     "STAGE_CODES",
     "STAGE_DIRS",
     "STAGE_NAMES",

@@ -51,21 +51,28 @@ def test_artifact_fingerprint_and_anchors() -> None:
         "B304",
         "对象级",
         "biz_project_baseline_lock",
+        "min_duty_role",
+        "SYSADMIN",
     ):
         assert anchor in content, f"生成物缺少锚点: {anchor}"
+    assert "MONITOR_RAW" not in content
 
 
 def test_payload_includes_retention_actuals_and_regex_ssot() -> None:
-    """指纹载荷必须含五档留存实算结果与节点/扩展/T-00 正则源码。"""
+    """指纹载荷必须含四档留存实算结果与节点/扩展/T-00 正则源码。"""
     from evidence_contract import (
         ANY_NODE_CODE_PATTERN,
+        DOC_NO_PATTERN,
         EXT_NODE_CODE_PATTERN,
         NODE_CODE_PATTERN,
+        PROJECT_CODE_PATTERN,
         RetentionClass,
     )
 
     payload = GENERATOR.contract_payload()
     assert set(payload["retention_decisions"]) == {str(item) for item in RetentionClass}
+    assert payload["project_code_regex"] == PROJECT_CODE_PATTERN.pattern
+    assert payload["doc_no_regex"] == DOC_NO_PATTERN.pattern
     assert payload["node_code_regex"] == NODE_CODE_PATTERN.pattern
     assert payload["ext_node_code_regex"] == EXT_NODE_CODE_PATTERN.pattern
     assert payload["any_node_code_regex"] == ANY_NODE_CODE_PATTERN.pattern
