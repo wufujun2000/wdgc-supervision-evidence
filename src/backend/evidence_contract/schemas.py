@@ -5,10 +5,10 @@ Bxxx 字段别名集合与 `fields.FIELD_DICTIONARY` 同源，测试强制两者
 用于支撑留存计算 `compute_retention()` 与 P 类险情视频放行/B304 一致性核验。
 """
 
-from datetime import UTC, datetime
 import re
-from typing import Literal
 import uuid as uuid_lib
+from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 

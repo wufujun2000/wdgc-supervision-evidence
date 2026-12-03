@@ -1,8 +1,8 @@
 """项目与项目任命 Schema（ADR-001 / DEC-005）。"""
 
+import re
 from datetime import date
 from enum import IntEnum
-import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator

@@ -10,8 +10,8 @@ T-08 基数与并发约束（专家联审定调）：
   先卸任旧任命（保留角色/危大范围快照）再建立新任命；并发仅一成，重复请求幂等。
 """
 
-from datetime import UTC, datetime
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

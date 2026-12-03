@@ -6,12 +6,16 @@
 export {}
 declare global {
   const CommonUtil: typeof import('./utils/common')['CommonUtil']
+  const EVIDENCE_CAPTURE_LIMITS: typeof import('./utils/evidenceCapture')['EVIDENCE_CAPTURE_LIMITS']
   const EffectScope: typeof import('vue')['EffectScope']
   const Storage: typeof import('./utils/storage')['Storage']
   const TEMPLATE_IDS: typeof import('./composables/useSubscribeMessage')['TEMPLATE_IDS']
   const acceptHMRUpdate: typeof import('pinia')['acceptHMRUpdate']
   const asyncComputed: typeof import('@vueuse/core')['asyncComputed']
   const autoResetRef: typeof import('@vueuse/core')['autoResetRef']
+  const capturePhotoFromCamera: typeof import('./utils/evidenceCapture')['capturePhotoFromCamera']
+  const captureVideoFromCamera: typeof import('./utils/evidenceCapture')['captureVideoFromCamera']
+  const clampVideoDuration: typeof import('./utils/evidenceCapture')['clampVideoDuration']
   const computed: typeof import('vue')['computed']
   const computedAsync: typeof import('@vueuse/core')['computedAsync']
   const computedEager: typeof import('@vueuse/core')['computedEager']
@@ -128,6 +132,7 @@ declare global {
   const shallowReactive: typeof import('vue')['shallowReactive']
   const shallowReadonly: typeof import('vue')['shallowReadonly']
   const shallowRef: typeof import('vue')['shallowRef']
+  const shouldUseChunkUpload: typeof import('./utils/evidenceCapture')['shouldUseChunkUpload']
   const storeToRefs: typeof import('pinia')['storeToRefs']
   const subscribeSystemThemeChange: typeof import('./utils/systemTheme')['subscribeSystemThemeChange']
   const syncRef: typeof import('@vueuse/core')['syncRef']
@@ -363,12 +368,16 @@ declare module 'vue' {
   interface GlobalComponents {}
   interface ComponentCustomProperties {
     readonly CommonUtil: UnwrapRef<typeof import('./utils/common')['CommonUtil']>
+    readonly EVIDENCE_CAPTURE_LIMITS: UnwrapRef<typeof import('./utils/evidenceCapture')['EVIDENCE_CAPTURE_LIMITS']>
     readonly EffectScope: UnwrapRef<typeof import('vue')['EffectScope']>
     readonly Storage: UnwrapRef<typeof import('./utils/storage')['Storage']>
     readonly TEMPLATE_IDS: UnwrapRef<typeof import('./composables/useSubscribeMessage')['TEMPLATE_IDS']>
     readonly acceptHMRUpdate: UnwrapRef<typeof import('pinia')['acceptHMRUpdate']>
     readonly asyncComputed: UnwrapRef<typeof import('@vueuse/core')['asyncComputed']>
     readonly autoResetRef: UnwrapRef<typeof import('@vueuse/core')['autoResetRef']>
+    readonly capturePhotoFromCamera: UnwrapRef<typeof import('./utils/evidenceCapture')['capturePhotoFromCamera']>
+    readonly captureVideoFromCamera: UnwrapRef<typeof import('./utils/evidenceCapture')['captureVideoFromCamera']>
+    readonly clampVideoDuration: UnwrapRef<typeof import('./utils/evidenceCapture')['clampVideoDuration']>
     readonly computed: UnwrapRef<typeof import('vue')['computed']>
     readonly computedAsync: UnwrapRef<typeof import('@vueuse/core')['computedAsync']>
     readonly computedEager: UnwrapRef<typeof import('@vueuse/core')['computedEager']>
@@ -485,6 +494,7 @@ declare module 'vue' {
     readonly shallowReactive: UnwrapRef<typeof import('vue')['shallowReactive']>
     readonly shallowReadonly: UnwrapRef<typeof import('vue')['shallowReadonly']>
     readonly shallowRef: UnwrapRef<typeof import('vue')['shallowRef']>
+    readonly shouldUseChunkUpload: UnwrapRef<typeof import('./utils/evidenceCapture')['shouldUseChunkUpload']>
     readonly storeToRefs: UnwrapRef<typeof import('pinia')['storeToRefs']>
     readonly subscribeSystemThemeChange: UnwrapRef<typeof import('./utils/systemTheme')['subscribeSystemThemeChange']>
     readonly syncRef: UnwrapRef<typeof import('@vueuse/core')['syncRef']>
