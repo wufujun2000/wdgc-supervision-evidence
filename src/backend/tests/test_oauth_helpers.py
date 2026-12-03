@@ -21,7 +21,8 @@ def test_callback_url_host_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(CustomException, match="非法"):
         oauth._callback_url(_req("evil.com"), "github")
     monkeypatch.setattr(oauth.settings, "OAUTH_ALLOWED_HOSTS", [])
-    assert oauth._callback_url(_req("evil.com"), "github")
+    with pytest.raises(CustomException, match="非法"):
+        oauth._callback_url(_req("evil.com"), "github")
 
 
 def test_frontend_redirects() -> None:

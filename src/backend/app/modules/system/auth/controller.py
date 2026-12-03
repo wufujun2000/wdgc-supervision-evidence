@@ -6,10 +6,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.enums import RET
 from app.common.response import ErrorResponse, RedirectContentResponse, ResponseSchema, SuccessResponse
 from app.config.setting import settings
-from app.core.base_schema import JWTOutSchema
-from app.core.dependencies import db_getter, get_current_user, redis_getter
+from app.core.base_schema import AuthSchema, JWTOutSchema
+from app.core.dependencies import db_getter, get_current_user, get_current_user_for_logout, redis_getter
+from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.router_class import OperationLogRoute
 from app.core.security import CustomOAuth2PasswordRequestForm
@@ -42,7 +44,14 @@ async def login_for_access_token_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     login_form: Annotated[CustomOAuth2PasswordRequestForm, Depends()],
 ) -> JSONResponse | LoginOutSchema:
-    login_result: LoginOutSchema = await LoginService.authenticate_user(request=request, redis=redis, login_form=login_form, db=db)
+    # S-05：账密登录入口固定签发 pc 档位（7天绝对上限），严禁客户端篡改 login_type 刷成 mp 30天
+    login_result: LoginOutSchema = await LoginService.authenticate_user(
+        request=request,
+        redis=redis,
+        login_form=login_form,
+        db=db,
+        forced_login_type="pc",
+    )
 
     logger.info(f"用户{login_form.username}登录成功")
 
@@ -80,25 +89,28 @@ async def slider_complete_controller(
     return SuccessResponse(data=result, msg="滑块验证成功")
 
 
-@AuthRouter.post("/logout", summary="退出登录", response_model=ResponseSchema[None], dependencies=[Depends(get_current_user)])
+@AuthRouter.post("/logout", summary="退出登录", response_model=ResponseSchema[None])
 async def logout_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user_for_logout)],
     redis: Annotated[Redis, Depends(redis_getter)],
-    payload: Annotated[str, Body(description="退出登录参数")],
+    payload: Annotated[str, Body(description="退出登录参数")] = "",
 ) -> JSONResponse:
-    if await LoginService.logout(redis=redis, token=payload):
+    if await LoginService.logout(redis=redis, token=payload, expected_session_id=auth.session_id):
         logger.info("退出成功")
         return SuccessResponse(msg="退出成功")
     return ErrorResponse(msg="退出失败")
 
 
-@AuthRouter.get("/oauth/{provider}/login", summary="第三方OAuth跳转")
+@AuthRouter.get("/oauth/{provider}/login", summary="第三方OAuth跳转（已停用）")
 async def oauth_login_redirect_controller(
     request: Request,
     redis: Annotated[Redis, Depends(redis_getter)],
     provider: Annotated[OAuthProvider, Path(description="wechat | qq | github | gitee")],
     redirect_uri: Annotated[str | None, Query(description="OAuth 完成后浏览器回到的前端登录页完整 URL")] = None,
 ) -> RedirectResponse:
-    """跳转第三方授权页；入参缺失或渠道密钥未配置时自动降级为错误重定向。"""
+    """S-03 封窗：一期关闭第三方 OAuth 登录，防止开放重定向与未授权建号。"""
+    if not settings.OAUTH_ENABLE:
+        raise CustomException(msg="系统已关闭第三方 OAuth 登录", code=RET.FORBIDDEN.code)
     url: str = await start_oauth_login(
         request=request,
         redis=redis,
@@ -108,7 +120,7 @@ async def oauth_login_redirect_controller(
     return RedirectContentResponse(url, 302)
 
 
-@AuthRouter.get("/oauth/{provider}/callback", summary="第三方OAuth回调", include_in_schema=False)
+@AuthRouter.get("/oauth/{provider}/callback", summary="第三方OAuth回调（已停用）", include_in_schema=False)
 async def oauth_callback_controller(
     request: Request,
     redis: Annotated[Redis, Depends(redis_getter)],
@@ -117,7 +129,9 @@ async def oauth_callback_controller(
     code: Annotated[str | None, Query(description="OAuth 授权码")] = None,
     state: Annotated[str | None, Query(description="OAuth 状态参数")] = None,
 ) -> RedirectResponse:
-    """处理第三方平台回调并回跳前端登录页（成功携带令牌 / 失败携带原因）。"""
+    """S-03 封窗：一期关闭第三方 OAuth 登录。"""
+    if not settings.OAUTH_ENABLE:
+        raise CustomException(msg="系统已关闭第三方 OAuth 登录", code=RET.FORBIDDEN.code)
     url: str = await finish_oauth_login(
         request=request,
         redis=redis,
@@ -190,14 +204,23 @@ async def wx_mini_phone_login_controller(
 
 @AuthRouter.post("/wx-qrcode/generate", summary="生成小程序码", response_model=ResponseSchema[WxQrCodeOutSchema])
 async def wx_qrcode_generate_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
     redis: Annotated[Redis, Depends(redis_getter)],
     body: Annotated[WxQrCodeSchema, Body(description="小程序码生成参数")],
 ) -> JSONResponse:
-    """生成无限制小程序码。
+    """生成无限制小程序码（S-03 封窗：必须已认证且按用户限流，防匿名刷耗微信配额）。"""
+    rate_key = f"wx_qr_rate_limit:{auth.user.id}"
+    try:
+        count = int(await redis.incr(rate_key))
+        if count == 1:
+            await redis.expire(rate_key, settings.WX_QRCODE_RATE_LIMIT_WINDOW_SECONDS)
+        if count > settings.WX_QRCODE_RATE_LIMIT_MAX_ATTEMPTS:
+            raise CustomException(msg="小程序码生成过于频繁，请稍后再试", code=RET.TOO_MANY_REQUESTS.code)
+    except CustomException:
+        raise
+    except Exception as e:
+        logger.warning(f"小程序码限流检查异常（已放行）: {e}")
 
-    调用微信 getwxacodeunlimit 接口生成小程序码图片，
-    返回 base64 编码的图片数据，前端可直接用于 Canvas 绘制或显示。
-    """
     image_bytes: bytes = await get_qrcode(
         redis=redis,
         scene=body.scene,

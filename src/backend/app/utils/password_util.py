@@ -5,7 +5,6 @@ import hmac
 import os
 import re
 import secrets
-import string
 
 from app.core.logger import logger
 
@@ -20,10 +19,24 @@ _PBKDF2_PREFIX = f"${_PBKDF2_LABEL}$"
 _BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
 _ARGON2_PREFIXES = ("$argon2id$", "$argon2i$", "$argon2d$")
 
-_STRONG_PWD_CHARS = string.ascii_letters + string.digits + "!@#$%^&*"
+# 剔除易混淆字符 0/O/o/1/l/I，降低现场人工抄录/首次登录输错率
+_UNAMBIGUOUS_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+_UNAMBIGUOUS_LOWER = "abcdefghijkmnpqrstuvwxyz"
+_UNAMBIGUOUS_DIGITS = "23456789"
+_STRONG_PWD_CHARS = _UNAMBIGUOUS_UPPER + _UNAMBIGUOUS_LOWER + _UNAMBIGUOUS_DIGITS + "!@#$%^&*"
 
 # 口令字符类别：大写 / 小写 / 数字，统一复杂度口径（三类必须同时满足，符号可选）
 _PASSWORD_CLASSES = (re.compile(r"[A-Z]"), re.compile(r"[a-z]"), re.compile(r"\d"))
+
+
+def mask_mobile(mobile: str | None) -> str | None:
+    """对手机号进行中间 4 位脱敏（用于导出等只读视图，禁止全量明文外泄）。"""
+    if not mobile:
+        return mobile
+    raw = str(mobile).strip()
+    if len(raw) >= 7:
+        return f"{raw[:3]}****{raw[-4:]}"
+    return raw
 
 
 class PwdUtil:
@@ -147,10 +160,10 @@ class PwdUtil:
         if length < 8:
             raise ValueError("密码长度至少 8 位")
 
-        # 保证每类字符至少出现一次
-        uppercase = secrets.choice(string.ascii_uppercase)
-        lowercase = secrets.choice(string.ascii_lowercase)
-        digit = secrets.choice(string.digits)
+        # 保证每类字符至少出现一次（均来自无混淆字符集）
+        uppercase = secrets.choice(_UNAMBIGUOUS_UPPER)
+        lowercase = secrets.choice(_UNAMBIGUOUS_LOWER)
+        digit = secrets.choice(_UNAMBIGUOUS_DIGITS)
         special = secrets.choice("!@#$%^&*")
 
         remaining_length = length - 4

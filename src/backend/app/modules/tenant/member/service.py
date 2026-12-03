@@ -6,8 +6,10 @@
 
 from redis.asyncio.client import Redis
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common import error_codes
 from app.common.enums import RET
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
@@ -15,6 +17,7 @@ from app.core.tenant_context import TenantRequestContext
 from app.core.tenant_permission import (
     DELEGABLE_PERMISSIONS,
     is_current_owner,
+    require_any_permission,
     require_owner,
     require_permission,
     validate_delegable_subset,
@@ -23,10 +26,11 @@ from app.modules.platform.enterprise.crud import EnterpriseCRUD
 from app.modules.platform.member.crud import AuditCRUD, MemberCRUD, MemberIsolatedCRUD
 from app.modules.platform.member.schema import MemberOutSchema, OwnerTransferOutSchema
 from app.modules.platform.member.service import (
+    SINGLE_ACTIVE_CONFLICT_MSG,
     disable_member_core,
+    ensure_not_platform_account,
     ensure_single_active_membership,
     execute_owner_transfer,
-    flush_or_conflict,
     for_update_suffix,
     get_current_owner_row,
     lock_member_for_update,
@@ -99,20 +103,38 @@ class TenantMemberService:
             user = await self.db.get(UserModel, user_id)
             if not user or user.is_deleted:
                 raise CustomException(msg="绑定用户不存在", code=RET.NOT_FOUND.code)
+            await ensure_not_platform_account(self.db, user.id, is_superuser=user.is_superuser)
             if user.status != 0:
                 raise CustomException(msg="绑定账号已停用，不能加入租户成员", code=RET.FORBIDDEN.code)
-            if user.is_superuser:
-                raise CustomException(msg="超级管理员账号禁止加入租户成员", code=RET.FORBIDDEN.code)
             username, name = user.username, user.name
             # 锁序：账号行锁＋锁后复查在职单企业唯一（并发绑定仅一成，数据库生成列兜底）
             await ensure_single_active_membership(self.db, user_id)
 
         if await MemberCRUD(self.auth, self.db).get(tenant_id=tenant_id, user_id=user_id):
             raise CustomException(msg="该账号已是本租户成员", code=RET.CONFLICT.code)
-        member = await MemberIsolatedCRUD(self.auth, self.db).create(
-            data={"user_id": user_id, "emp_no": data.emp_no, "status": 0}
+        try:
+            async with self.db.begin_nested():
+                member = await MemberIsolatedCRUD(self.auth, self.db).create(
+                    data={"user_id": user_id, "emp_no": data.emp_no, "status": 0}
+                )
+        except IntegrityError as exc:
+            if "uq_biz_tenant_member_active_user_guard" in str(exc):
+                raise CustomException(
+                    msg=SINGLE_ACTIVE_CONFLICT_MSG,
+                    code=RET.CONFLICT.code,
+                    error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
+                ) from exc
+            raise
+        await write_identity_audit(
+            self.db,
+            event_type="member_create",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=tenant_id,
+            member_id=member.id,
+            user_id=user_id,
+            detail={"mode": "new_account" if data.account else "bind_existing"},
         )
-        await flush_or_conflict(self.db)
         out = await self._out(member)
         out.username, out.name = username, name
         out.initial_password = initial_password
@@ -120,6 +142,12 @@ class TenantMemberService:
         return out
 
     async def list_members(self) -> list[MemberOutSchema]:
+        """B-01：仅 Owner 及拥有成员/管理员/项目任命权限的管理员可读本企全员名单，拦截普通 SA/SP/SZ。"""
+        await require_any_permission(
+            self.db,
+            {"tenant_member_manage", "tenant_admin_manage", "project_member_assign"},
+            msg="缺少成员列表查询权限",
+        )
         members = await MemberIsolatedCRUD(self.auth, self.db).get_list(preload=["user"])
         return [await self._out(member) for member in members]
 
@@ -155,8 +183,7 @@ class TenantMemberService:
         member = await lock_member_for_update(self.db, member_id, tenant_id)
         if not member:
             raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
-        if member["user_superuser"]:
-            raise CustomException(msg="超级管理员账号禁止加入租户成员", code=RET.FORBIDDEN.code)
+        await ensure_not_platform_account(self.db, member["user_id"], is_superuser=bool(member["user_superuser"]))
         if member["user_deleted"] or member["user_status"] != 0:
             raise CustomException(msg="绑定账号已停用，不能复职", code=RET.FORBIDDEN.code)
         changed = False
@@ -211,9 +238,59 @@ class TenantMemberService:
         return out
 
     # ── 企业管理员及权限管理 ─────────────────────────────────────
-    async def _grant_admin(self, member: BizTenantMemberModel, permissions: list[str]) -> None:
+    async def _resolve_operator_admin_scope(self, owner) -> tuple[bool, set[str]]:
+        """锁后计算操作者自身权限范围；(is_owner, scope_set)。"""
         from sqlalchemy import text
 
+        context = TenantRequestContext.get()
+        if context is None or context.tenant_id is None or context.member_id is None:
+            return False, set()
+        if owner and owner["member_id"] == context.member_id:
+            return True, set(DELEGABLE_PERMISSIONS)
+        rows = (
+            await self.db.execute(
+                text(
+                    "SELECT p.permission_code FROM biz_tenant_admin_permission p"
+                    " JOIN biz_tenant_admin a ON a.id = p.admin_id"
+                    " WHERE a.tenant_id = :tenant_id AND a.member_id = :member_id"
+                    " AND a.is_deleted = FALSE AND p.is_deleted = FALSE"
+                    f" ORDER BY p.permission_code{for_update_suffix(self.db)}"
+                ),
+                {"tenant_id": context.tenant_id, "member_id": context.member_id},
+            )
+        ).scalars().all()
+        return False, set(rows)
+
+    async def _lock_target_admin_perms(self, member_id: int) -> tuple[int | None, set[str]]:
+        from sqlalchemy import text
+
+        admin_id = (
+            await self.db.execute(
+                text(
+                    "SELECT id FROM biz_tenant_admin WHERE member_id = :member_id"
+                    f" AND is_deleted = FALSE{for_update_suffix(self.db)}"
+                ),
+                {"member_id": member_id},
+            )
+        ).scalar_one_or_none()
+        if admin_id is None:
+            return None, set()
+        existing = set(
+            (
+                await self.db.execute(
+                    text(
+                        "SELECT permission_code FROM biz_tenant_admin_permission"
+                        f" WHERE admin_id = :admin_id AND is_deleted = FALSE{for_update_suffix(self.db)}"
+                    ),
+                    {"admin_id": admin_id},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return admin_id, existing
+
+    async def _grant_admin(self, member: BizTenantMemberModel, permissions: list[str]) -> list[str]:
         locked = await lock_member_for_update(self.db, member.id, member.tenant_id)
         if not locked:
             raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
@@ -224,36 +301,16 @@ class TenantMemberService:
             raise CustomException(msg="企业拥有者不得进入普通角色分配列表", code=RET.FORBIDDEN.code)
 
         # 目标成员与 Owner 行锁定后重算操作者 scope，避免旧 Owner 在移交后沿用锁前全权限。
-        context = TenantRequestContext.get()
-        if context is None or context.tenant_id is None or context.member_id is None:
-            scope: set[str] = set()
-        elif owner and owner["member_id"] == context.member_id:
-            scope = set(DELEGABLE_PERMISSIONS)
-        else:
-            rows = (
-                await self.db.execute(
-                    text(
-                        "SELECT p.permission_code FROM biz_tenant_admin_permission p"
-                        " JOIN biz_tenant_admin a ON a.id = p.admin_id"
-                        " WHERE a.tenant_id = :tenant_id AND a.member_id = :member_id"
-                        " AND a.is_deleted = FALSE AND p.is_deleted = FALSE"
-                        f" ORDER BY p.permission_code{for_update_suffix(self.db)}"
-                    ),
-                    {"tenant_id": context.tenant_id, "member_id": context.member_id},
-                )
-            ).scalars().all()
-            scope = set(rows)
+        is_owner, scope = await self._resolve_operator_admin_scope(owner)
+        admin_id, existing_perms = await self._lock_target_admin_perms(member.id)
+        if not is_owner and not existing_perms.issubset(scope):
+            raise CustomException(
+                msg="无权调整拥有超出自身权限范围的企业管理员",
+                code=RET.FORBIDDEN.code,
+                error_code=error_codes.ADMIN_SCOPE_EXCEEDED,
+            )
         validate_delegable_subset(permissions, scope)
 
-        admin_id = (
-            await self.db.execute(
-                text(
-                    "SELECT id FROM biz_tenant_admin WHERE member_id = :member_id"
-                    f" AND is_deleted = FALSE{for_update_suffix(self.db)}"
-                ),
-                {"member_id": member.id},
-            )
-        ).scalar_one_or_none()
         if admin_id is None:
             admin = BizTenantAdminModel(tenant_id=member.tenant_id, member_id=member.id)
             self.db.add(admin)
@@ -261,14 +318,26 @@ class TenantMemberService:
             admin_id = admin.id
         # 替换权限集：旧授予物理清除（当前态授权，操作日志审计），重新写入。
         await self.db.execute(delete(BizTenantAdminPermissionModel).where(BizTenantAdminPermissionModel.admin_id == admin_id))
-        for code in dict.fromkeys(permissions):
+        dedup_perms = list(dict.fromkeys(permissions))
+        for code in dedup_perms:
             self.db.add(BizTenantAdminPermissionModel(tenant_id=member.tenant_id, admin_id=admin_id, permission_code=code))
         await self.db.flush()
+        return dedup_perms
 
     async def set_admin(self, data: AdminGrantSchema) -> MemberOutSchema:
         await require_permission(self.db, "tenant_admin_manage")
         member = await MemberIsolatedCRUD(self.auth, self.db).get_or_404(id=data.member_id, msg="成员不存在")
-        await self._grant_admin(member, data.permissions)
+        granted = await self._grant_admin(member, data.permissions)
+        await write_identity_audit(
+            self.db,
+            event_type="admin_grant",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=member.tenant_id,
+            member_id=member.id,
+            user_id=member.user_id,
+            detail={"permissions": granted},
+        )
         out = await self._out(member)
         await self.db.commit()
         return out
@@ -292,31 +361,53 @@ class TenantMemberService:
         )
         if not admin:
             raise CustomException(msg="目标成员不是企业管理员", code=RET.NOT_FOUND.code)
-        await self._grant_admin(member, data.permissions)
+        granted = await self._grant_admin(member, data.permissions)
+        await write_identity_audit(
+            self.db,
+            event_type="admin_perm_update",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=member.tenant_id,
+            member_id=member.id,
+            user_id=member.user_id,
+            detail={"permissions": granted},
+        )
         out = await self._out(member)
         await self.db.commit()
         return out
 
     async def revoke_admin(self, member_id: int) -> MemberOutSchema:
+        """B-03：同锁序校验目标管理员权限集是否为操作者自身权限子集，严防低权管理员撤销高权管理员。"""
         await require_permission(self.db, "tenant_admin_manage")
         member = await MemberIsolatedCRUD(self.auth, self.db).get_or_404(id=member_id, msg="成员不存在")
-        if await is_current_owner(self.db, member.tenant_id, member.id):
+        locked = await lock_member_for_update(self.db, member.id, member.tenant_id)
+        if not locked:
+            raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
+        owner = await get_current_owner_row(self.db, member.tenant_id, for_update=True)
+        if owner and owner["member_id"] == member.id:
             raise CustomException(msg="企业拥有者身份不可经普通授权变更", code=RET.FORBIDDEN.code)
-        admin = (
-            (
-                await self.db.execute(
-                    select(BizTenantAdminModel).where(
-                        BizTenantAdminModel.member_id == member.id, BizTenantAdminModel.is_deleted == False  # noqa: E712
-                    )
+        is_owner, scope = await self._resolve_operator_admin_scope(owner)
+        admin_id, existing_perms = await self._lock_target_admin_perms(member.id)
+        if admin_id is not None:
+            if not is_owner and not existing_perms.issubset(scope):
+                raise CustomException(
+                    msg="无权撤销拥有超出自身权限范围的企业管理员",
+                    code=RET.FORBIDDEN.code,
+                    error_code=error_codes.ADMIN_SCOPE_EXCEEDED,
                 )
-            )
-            .scalars()
-            .first()
-        )
-        if admin:
-            await self.db.execute(delete(BizTenantAdminPermissionModel).where(BizTenantAdminPermissionModel.admin_id == admin.id))
-            await self.db.delete(admin)
+            await self.db.execute(delete(BizTenantAdminPermissionModel).where(BizTenantAdminPermissionModel.admin_id == admin_id))
+            await self.db.execute(delete(BizTenantAdminModel).where(BizTenantAdminModel.id == admin_id))
             await self.db.flush()
+            await write_identity_audit(
+                self.db,
+                event_type="admin_revoke",
+                source="tenant",
+                operator_user_id=self.auth.user.id,
+                tenant_id=member.tenant_id,
+                member_id=member.id,
+                user_id=member.user_id,
+                detail={"revoked_permissions": sorted(existing_perms)},
+            )
         out = await self._out(member)
         await self.db.commit()
         return out
@@ -324,6 +415,7 @@ class TenantMemberService:
     # ── 所有权移交与审计 ─────────────────────────────────────────
     async def transfer_owner(self, target_member_id: int, reason: str, redis: Redis) -> OwnerTransferOutSchema:
         tenant_id = self._tenant_id()
+        purge_ids: set[int] = set()
         try:
             await require_owner(self.db)
             enterprise = await EnterpriseCRUD(self.auth, self.db).get_or_404(id=tenant_id, msg="企业租户不存在")
@@ -337,8 +429,12 @@ class TenantMemberService:
                 operator_user_id=self.auth.user.id,
                 source="tenant",
                 reason=reason,
+                defer_session_purge=True,
+                purge_user_ids_out=purge_ids,
             )
             await self.db.commit()
+            if purge_ids:
+                await purge_user_sessions(redis, purge_ids)
             return result
         except CustomException:
             from app.modules.platform.member.service import audit_transfer_failure

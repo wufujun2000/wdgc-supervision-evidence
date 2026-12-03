@@ -541,8 +541,11 @@ class TestImpersonationReserved:
         from app.core.dependencies import _authenticate
 
         session_id = snapshot["session_id"]
-        store = {f"user_session:{session_id}": json.dumps(snapshot)}
         token = create_access_token(JWTPayloadSchema(sub=session_id, is_refresh=False, exp=datetime.now() + timedelta(hours=1)))
+        store = {
+            f"user_session:{session_id}": json.dumps(snapshot),
+            f"access_token:{session_id}": token,
+        }
         return await _authenticate(token, db, _FakeRedis(store)), store
 
     async def test_impersonated_snapshot_injects_context(self, db) -> None:
@@ -600,6 +603,7 @@ class TestImpersonationReserved:
         admin = await make_user(db, "imp_admin3")
         admin.is_superuser = True
         await db.flush()
+        token = create_access_token(JWTPayloadSchema(sub="imp-sess-3", is_refresh=False, exp=datetime.now() + timedelta(hours=1)))
         store = {
             "user_session:imp-sess-3": json.dumps(
                 {
@@ -611,9 +615,9 @@ class TestImpersonationReserved:
                     "tenant_id": ent.id,
                     "read_only": True,
                 }
-            )
+            ),
+            "access_token:imp-sess-3": token,
         }
-        token = create_access_token(JWTPayloadSchema(sub="imp-sess-3", is_refresh=False, exp=datetime.now() + timedelta(hours=1)))
         with pytest.raises(CustomException):
             await _authenticate(token, db, _FakeRedis(store))
         assert "user_session:imp-sess-3" not in store

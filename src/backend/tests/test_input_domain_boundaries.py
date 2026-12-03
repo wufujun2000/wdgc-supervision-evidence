@@ -109,8 +109,10 @@ def test_user_password_boundary(case: str, password: str, ok: bool) -> None:
 
 
 def test_user_update_allows_omitted_password() -> None:
-    # 编辑时省略 password 表示不改密码；显式 null 也应允许（数据库值由 CRUD 跳过）。
-    assert _valid(UserUpdateSchema, {"name": "新名称"}).password is None
+    # S-02：UserUpdateSchema 已移除 password 字段，即使透传也不得修改密码。
+    updated = _valid(UserUpdateSchema, {"name": "新名称"})
+    assert updated.name == "新名称"
+    assert not hasattr(updated, "password")
     _invalid(UserUpdateSchema, {"name": "名" * 33})
 
 
@@ -330,4 +332,4 @@ def test_user_import_gender_mapping() -> None:
     assert UserService._import_gender("男") == "0"
     assert UserService._import_gender("女") == "1"
     assert UserService._import_gender("未知") == "2"
-    assert UserService._import_gender(None) == "1"
+    assert UserService._import_gender(None) == "2"

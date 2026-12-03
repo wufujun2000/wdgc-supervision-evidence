@@ -56,7 +56,7 @@ class PlatformUserAdminService:
         # 解除连续错次锁定 + 清退全部旧会话（提交后执行，避免长事务持有 Redis 往返）
         from app.modules.system.auth.service import clear_password_failures
 
-        await clear_password_failures(redis, user.username)
+        await clear_password_failures(redis, user.id)
         purged = await purge_user_sessions(redis, {user.id})
         logger.info(f"平台受控重置密码完成: user_id={user.id}, 清退会话数={purged}")
         return PasswordResetOutSchema(user_id=user.id, username=user.username, new_password=new_password)

@@ -426,9 +426,10 @@ class TestDisableReinstateSemantics:
         # 幂等：再次复职直接返回现状，不重复审计
         assert test_client.post(f"/tenant/members/{env['member']['id']}/reinstate", json={}, headers=env["owner_headers"]).status_code < 300
         assert len(await _identity_audits("member_reinstate", tenant_id=env["ent"]["id"], user_id=env["member"]["user_id"])) == 1
-        # 复职后可重新登录访问租户；管理员权限不复活
+        # 复职后可重新登录（携带 tenant_id），B-01 拦截普通成员读取全员列表；管理员权限不复活
         member_headers = _login(test_client, env["member"]["username"], USER_PWD)
-        assert test_client.get("/tenant/members/list", headers=member_headers).status_code == 200
+        assert test_client.get("/system/user/current/info", headers=member_headers).json()["data"]["tenant_id"] == env["ent"]["id"]
+        assert test_client.get("/tenant/members/list", headers=member_headers).status_code == 403
         assert test_client.post("/tenant/members", json={"account": _account()}, headers=member_headers).status_code == 403
 
     def test_platform_reinstate_fallback_and_reason_required(self, test_client: TestClient, auth_headers: dict) -> None:
@@ -754,7 +755,7 @@ class TestMobileWxAndPasswordReset:
         ).status_code == 403
 
     def test_legacy_system_user_password_reset_aligned(self, test_client: TestClient, auth_headers: dict) -> None:
-        """M4：旧接口 PUT /system/user/password/reset/{id} 对齐强改密、清旧会话、解锁定、写审计。"""
+        """S-02：旧接口 PUT /system/user/password/reset/{id} 已停用返回 403，强制走受控重置入口。"""
         uid, username, password = _mk_user(test_client, auth_headers)
         _provision(test_client, auth_headers, admin_user_id=uid)
         old_headers = _login(test_client, username, password)
@@ -768,15 +769,21 @@ class TestMobileWxAndPasswordReset:
         resp = test_client.put(
             f"/system/user/password/reset/{uid}", json={"password": reset_pwd}, headers=auth_headers
         )
-        assert resp.status_code == 200, resp.text
-        # 旧会话已被清退
+        assert resp.status_code == 403, resp.text
+        # S-02 改用平台受控重置入口完成强改密＋清旧会话＋解锁＋审计
+        ctrl = test_client.post(
+            f"/platform/user-admin/{uid}/password-reset",
+            json={"reason": "S-02受控重置替代", "confirm": True},
+            headers=auth_headers,
+        )
+        assert ctrl.status_code == 200, ctrl.text
+        new_pwd = ctrl.json()["data"]["new_password"]
         assert test_client.get("/system/user/current/info", headers=old_headers).status_code == 401
-        # 锁已解除且触发强改密
-        login = test_client.post("/system/auth/login", data={"username": username, "password": reset_pwd})
+        login = test_client.post("/system/auth/login", data={"username": username, "password": new_pwd})
         assert login.status_code == 200, login.text
         assert login.json()["data"]["user_info"]["must_change_password"] is True
         audits = _run(_identity_audits("password_reset", user_id=uid))
-        assert len(audits) == 1 and reset_pwd not in (audits[0]["detail"] or "")
+        assert len(audits) == 1 and new_pwd not in (audits[0]["detail"] or "")
 
 
 # ── T-04 密码与会话策略 ─────────────────────────────────────────
@@ -847,13 +854,33 @@ class TestPasswordAndSessionPolicy:
         uid, username, password = _mk_user(test_client, auth_headers)
         _provision(test_client, auth_headers, admin_user_id=uid)
 
-        for login_type, offset_seconds in (("PC端", 0), ("PC端", 2 * 3600), ("PC端", 24 * 3600), ("wx_mini", 20 * 24 * 3600)):
-            login_resp = test_client.post(
-                "/system/auth/login",
-                data={"username": username, "password": password, "login_type": login_type},
-            )
-            assert login_resp.status_code == 200, login_resp.text
-            tokens = login_resp.json()["data"]
+        # S-05：/system/auth/login 强制签发 pc 档位（即便传 wx_mini 仍按 pc 7天上限）；MP 30天会话由微信端路径签发
+        spoofed = test_client.post("/system/auth/login", data={"username": username, "password": password, "login_type": "wx_mini"})
+        assert spoofed.status_code == 200, spoofed.text
+        assert _snapshot(spoofed.json()["data"]["access_token"])["client"] == "pc"
+
+        from starlette.requests import Request as StarletteRequest
+        from conftest import _mock_redis
+        from app.modules.system.auth.service import LoginService
+        from app.modules.system.user.model import UserModel
+
+        async def _issue_mp_tokens() -> dict[str, str]:
+            async with async_db_session() as session:
+                user_obj = await session.get(UserModel, uid)
+                fake_req = StarletteRequest({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+                jwt_out = await LoginService.create_token(fake_req, _mock_redis, user_obj, "wx_mini", "内网IP", session)
+                return {"access_token": jwt_out.access_token, "refresh_token": jwt_out.refresh_token}
+
+        for mode, offset_seconds in (("pc", 0), ("pc", 2 * 3600), ("pc", 24 * 3600), ("mp", 20 * 24 * 3600)):
+            if mode == "pc":
+                login_resp = test_client.post(
+                    "/system/auth/login",
+                    data={"username": username, "password": password, "login_type": "PC端"},
+                )
+                assert login_resp.status_code == 200, login_resp.text
+                tokens = login_resp.json()["data"]
+            else:
+                tokens = _run(_issue_mp_tokens())
             old_refresh = tokens["refresh_token"]
             sid = decode_access_token(tokens["access_token"]).sub
             if offset_seconds:

@@ -1,4 +1,5 @@
 import json
+import re
 import secrets
 import time
 import uuid
@@ -10,6 +11,7 @@ from fastapi import Request
 from redis.asyncio.client import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.common.enums import RET, EnvironmentEnum, RedisInitKeyConfig
 from app.config.setting import settings
@@ -92,7 +94,8 @@ async def auto_register_login_user(
         role_ids=role_ids,
     )
     try:
-        await UserService(auth, db).create(data=reg)
+        async with db.begin_nested():
+            await UserService(auth, db).create(data=reg)
     except Exception:
         existing = await UserCRUD(auth, db).get(username=username)
         if existing:
@@ -139,18 +142,68 @@ async def _write_login_log(
 
 
 # =================================================== #
-# 账号级防暴破（评审 T-04）：登录 / 高危移交密码复核 / 微信绑定共用同一计数
+# 账号级防暴破（评审 T-04 + S-01/S-05）：按不可变 user_id 建键＋原子计数
 # =================================================== #
 
-_PWD_FAIL_KEY = "pwd_fail"  # pwd_fail:{username} → 连续失败计数
-_PWD_LOCK_KEY = "pwd_lock"  # pwd_lock:{username} → 锁标记（TTL=锁定时长）
+_PWD_FAIL_KEY = "pwd_fail"  # pwd_fail:uid:{user_id} → 连续失败计数
+_PWD_LOCK_KEY = "pwd_lock"  # pwd_lock:uid:{user_id} → 锁标记（TTL=锁定时长）
+_MOBILE_LOGIN_RE = re.compile(r"^1[3-9]\d{9}$")
+_DUMMY_TIMING_HASH: str | None = None
 
 
-async def check_password_lock(redis: Redis, username: str) -> None:
+def _pwd_key_suffix(account_key: int | str) -> str:
+    if isinstance(account_key, int):
+        return f"uid:{account_key}"
+    return str(account_key)
+
+
+def _get_dummy_timing_hash() -> str:
+    global _DUMMY_TIMING_HASH
+    if _DUMMY_TIMING_HASH is None:
+        _DUMMY_TIMING_HASH = PwdUtil.hash_password("Dummy#Timing2026!")
+    return _DUMMY_TIMING_HASH
+
+
+async def find_user_by_account(
+    db: AsyncSession,
+    account: str,
+    *,
+    with_roles_menus: bool = False,
+) -> UserModel | None:
+    """支持按 username 或规范化 11 位手机号（DEC-005 主登录凭证）查找未删除用户。"""
+    from app.common import error_codes
+
+    acct = (account or "").strip()
+    if not acct:
+        return None
+    preload = ["roles", "roles.menus"] if with_roles_menus else None
+    user = await UserCRUD(AuthSchema(), db).get(username=acct, preload=preload)
+    if user is not None:
+        return user
+    if _MOBILE_LOGIN_RE.fullmatch(acct):
+        stmt = select(UserModel).where(UserModel.mobile == acct, UserModel.is_deleted == False)  # noqa: E712
+        if with_roles_menus:
+            from app.modules.system.role.model import RoleModel
+
+            stmt = stmt.options(selectinload(UserModel.roles).selectinload(RoleModel.menus))
+        matches = (await db.execute(stmt)).scalars().unique().all()
+        if len(matches) > 1:
+            raise CustomException(
+                msg="该手机号存在重复账号，请联系平台超级管理员处理",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.MOBILE_ALREADY_EXISTS,
+            )
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+async def check_password_lock(redis: Redis, account_key: int | str) -> None:
     """账号级锁定检查：连续 5 错锁 15 分钟内一切密码校验 fail closed（429）。"""
     from app.common import error_codes
 
-    locked = await RedisCURD(redis).get(f"{_PWD_LOCK_KEY}:{username}")
+    suffix = _pwd_key_suffix(account_key)
+    locked = await RedisCURD(redis).get(f"{_PWD_LOCK_KEY}:{suffix}")
     if locked is not None:
         raise CustomException(
             msg="连续密码错误次数过多，账号已临时锁定，请 15 分钟后再试或联系平台超级管理员重置",
@@ -159,30 +212,39 @@ async def check_password_lock(redis: Redis, username: str) -> None:
         )
 
 
-async def register_password_failure(redis: Redis, username: str) -> None:
-    """登记一次密码失败；达到阈值即锁定账号（锁定期满自动解除，超管受控重置可提前解除）。"""
-    crud = RedisCURD(redis)
-    fail_key = f"{_PWD_FAIL_KEY}:{username}"
-    raw = await crud.get(fail_key)
-    if isinstance(raw, bytes):
-        raw = raw.decode()
+async def register_password_failure(redis: Redis, account_key: int | str) -> None:
+    """原子登记一次密码失败（INCR+EXPIRE 防并发绕过）；达到阈值即锁定账号。"""
+    suffix = _pwd_key_suffix(account_key)
+    fail_key = f"{_PWD_FAIL_KEY}:{suffix}"
+    lock_key = f"{_PWD_LOCK_KEY}:{suffix}"
     try:
-        count = int(raw) if raw is not None else 0
-    except (TypeError, ValueError):
-        count = 0
-    count += 1
+        count = int(await redis.incr(fail_key))
+        ttl = await redis.ttl(fail_key)
+        if count == 1 or ttl == -1:
+            await redis.expire(fail_key, settings.PASSWORD_FAIL_LOCK_SECONDS)
+    except Exception:
+        # 兼容极简 mock Redis 无 incr 场景的回退路径
+        crud = RedisCURD(redis)
+        raw = await crud.get(fail_key)
+        if isinstance(raw, bytes):
+            raw = raw.decode()
+        try:
+            count = (int(raw) if raw is not None else 0) + 1
+        except (TypeError, ValueError):
+            count = 1
+        await crud.set(key=fail_key, value=str(count), expire=settings.PASSWORD_FAIL_LOCK_SECONDS)
+
     if count >= settings.PASSWORD_FAIL_LOCK_THRESHOLD:
-        await crud.set(key=f"{_PWD_LOCK_KEY}:{username}", value="1", expire=settings.PASSWORD_FAIL_LOCK_SECONDS)
+        crud = RedisCURD(redis)
+        await crud.set(key=lock_key, value="1", expire=settings.PASSWORD_FAIL_LOCK_SECONDS)
         await crud.delete(fail_key)
-        logger.warning(f"账号连续密码错误达到阈值，已锁定 {settings.PASSWORD_FAIL_LOCK_SECONDS}s: username={username}")
-        return
-    # 计数窗口与锁定时长一致：窗口内连续失败才累计
-    await crud.set(key=fail_key, value=str(count), expire=settings.PASSWORD_FAIL_LOCK_SECONDS)
+        logger.warning(f"账号连续密码错误达到阈值，已锁定 {settings.PASSWORD_FAIL_LOCK_SECONDS}s: key={suffix}")
 
 
-async def clear_password_failures(redis: Redis, username: str) -> None:
-    """清除失败计数与锁（登录成功 / 平台超管受控重置密码后解除锁定）。"""
-    await RedisCURD(redis).delete(f"{_PWD_FAIL_KEY}:{username}", f"{_PWD_LOCK_KEY}:{username}")
+async def clear_password_failures(redis: Redis, account_key: int | str) -> None:
+    """清除失败计数与锁（登录成功 / 改密 / 平台超管受控重置密码后解除锁定）。"""
+    suffix = _pwd_key_suffix(account_key)
+    await RedisCURD(redis).delete(f"{_PWD_FAIL_KEY}:{suffix}", f"{_PWD_LOCK_KEY}:{suffix}")
 
 
 async def verify_operator_password(db: AsyncSession, redis: Redis, *, user_id: int, password: str) -> UserModel:
@@ -195,15 +257,15 @@ async def verify_operator_password(db: AsyncSession, redis: Redis, *, user_id: i
     user = await UserCRUD(AuthSchema(), db).get(id=user_id)
     if not user or user.is_deleted:
         raise CustomException(msg="操作者账号不存在", code=RET.UNAUTHORIZED.code)
-    await check_password_lock(redis, user.username)
+    await check_password_lock(redis, user.id)
     if not await PwdUtil.averify_password(plain_password=password, password_hash=user.password):
-        await register_password_failure(redis, user.username)
+        await register_password_failure(redis, user.id)
         raise CustomException(
             msg="密码复核失败",
             code=RET.FORBIDDEN.code,
             error_code=error_codes.PASSWORD_REVERIFY_FAILED,
         )
-    await clear_password_failures(redis, user.username)
+    await clear_password_failures(redis, user.id)
     return user
 
 
@@ -283,7 +345,7 @@ class LoginService:
             if count == 1:
                 await redis.expire(key, settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS)
             if count > settings.LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
-                raise CustomException(msg="登录尝试过于频繁，请稍后再试")
+                raise CustomException(msg="登录尝试过于频繁，请稍后再试", code=RET.TOO_MANY_REQUESTS.code)
         except CustomException:
             raise
         except Exception as e:
@@ -296,8 +358,12 @@ class LoginService:
         redis: Redis,
         login_form: CustomOAuth2PasswordRequestForm,
         db: AsyncSession,
+        *,
+        forced_login_type: str | None = None,
     ) -> LoginOutSchema:
-        """用户认证"""
+        """用户认证（支持用户名或规范化 11 位手机号；防用户枚举；端型可由入口路由强制锁定）。"""
+        from app.common import error_codes
+
         ua_result = ua_parser.parse(request.headers.get("user-agent") or "")
         request_ip = get_client_ip(request)
         await cls._check_login_rate_limit(redis=redis, request_ip=request_ip)
@@ -321,25 +387,11 @@ class LoginService:
             )
 
         auth = AuthSchema()
-        user = await UserCRUD(auth, db).get(username=login_form.username, preload=["roles", "roles.menus"])
+        user = await find_user_by_account(db, login_form.username, with_roles_menus=True)
 
         if not user:
-            await _write_login_log(
-                username=_login_username,
-                status=2,
-                login_ip=request_ip,
-                login_location=login_location,
-                request_os=_login_os,
-                request_browser=_login_browser,
-                msg="用户不存在",
-            )
-            raise CustomException(msg="用户不存在")
-
-        # 账号级防暴破：锁定期内一切密码校验 fail closed（评审 T-04）
-        await check_password_lock(redis, user.username)
-
-        if not await PwdUtil.averify_password(plain_password=login_form.password, password_hash=user.password):
-            await register_password_failure(redis, user.username)
+            # 固定哑校验防时序枚举，统一返 401「账号或密码错误」
+            await PwdUtil.averify_password(plain_password=login_form.password, password_hash=_get_dummy_timing_hash())
             await _write_login_log(
                 username=_login_username,
                 status=2,
@@ -349,7 +401,23 @@ class LoginService:
                 request_browser=_login_browser,
                 msg="账号或密码错误",
             )
-            raise CustomException(msg="账号或密码错误")
+            raise CustomException(msg="账号或密码错误", code=RET.UNAUTHORIZED.code)
+
+        # 账号级防暴破：锁定期内一切密码校验 fail closed（评审 T-04 + S-01 按 user_id）
+        await check_password_lock(redis, user.id)
+
+        if not await PwdUtil.averify_password(plain_password=login_form.password, password_hash=user.password):
+            await register_password_failure(redis, user.id)
+            await _write_login_log(
+                username=_login_username,
+                status=2,
+                login_ip=request_ip,
+                login_location=login_location,
+                request_os=_login_os,
+                request_browser=_login_browser,
+                msg="账号或密码错误",
+            )
+            raise CustomException(msg="账号或密码错误", code=RET.UNAUTHORIZED.code)
         if user.status == 1:
             await _write_login_log(
                 username=_login_username,
@@ -360,9 +428,10 @@ class LoginService:
                 request_browser=_login_browser,
                 msg="用户已被停用",
             )
-            raise CustomException(msg="用户已被停用")
+            raise CustomException(msg="用户已被停用", code=RET.FORBIDDEN.code, error_code=error_codes.USER_DISABLED)
 
-        if not login_form.login_type:
+        effective_login_type = forced_login_type or login_form.login_type
+        if not effective_login_type:
             raise CustomException(msg="登录类型不能为空")
         # 先写登录日志（独立会话），再改 last_login/渐进再哈希：
         # 避免请求事务已持有写锁时另开事务写日志造成 SQLite/行锁互等（锁序：日志 → 业务写）。
@@ -376,7 +445,7 @@ class LoginService:
             msg="登录成功",
         )
 
-        await clear_password_failures(redis, user.username)
+        await clear_password_failures(redis, user.id)
         # 渐进迁移（评审 T-04）：存量低参数哈希在登录成功后按当前策略再哈希
         if PwdUtil.needs_rehash(user.password):
             user.password = await PwdUtil.ahash_password(password=login_form.password)
@@ -384,13 +453,13 @@ class LoginService:
 
         user = await UserCRUD(auth, db).update_last_login(id=user.id)
         if not user:
-            raise CustomException(msg="用户不存在")
+            raise CustomException(msg="账号或密码错误", code=RET.UNAUTHORIZED.code)
 
         token = await cls.create_token(
             request=request,
             redis=redis,
             user=user,
-            login_type=login_form.login_type,
+            login_type=effective_login_type,
             login_location=login_location,
             db=db,
         )
@@ -400,8 +469,10 @@ class LoginService:
     @staticmethod
     async def prepare_user_for_login(db: AsyncSession, user: UserModel) -> UserModel:
         """登录前可用性校验并刷新最后登录时间（微信小程序 / OAuth 自动注册登录共用）。"""
+        from app.common import error_codes
+
         if user.status == 1:
-            raise CustomException(msg="用户已被停用", code=RET.FORBIDDEN.code)
+            raise CustomException(msg="用户已被停用", code=RET.FORBIDDEN.code, error_code=error_codes.USER_DISABLED)
         refreshed = await UserCRUD(AuthSchema(), db).update_last_login(id=user.id)
         if not refreshed:
             raise CustomException(msg="用户不存在")
@@ -732,14 +803,24 @@ class LoginService:
         )
 
     @staticmethod
-    async def logout(redis: Redis, token: str) -> bool:
-        """退出登录"""
-        payload: JWTPayloadSchema = decode_access_token(token=token)
-        session_id = payload.sub
+    async def logout(redis: Redis, token: str, *, expected_session_id: str | None = None) -> bool:
+        """退出登录（S-05：兼容超 2h Access Token 正常退出，且严防跨会话 IDOR 踢人）。"""
+        if token:
+            try:
+                payload: JWTPayloadSchema = decode_access_token(token, verify_exp=False)
+            except TypeError:
+                # 兼容仅接受单位置参数的单元测试桩
+                payload = decode_access_token(token)
+            token_session_id = payload.sub
+        else:
+            token_session_id = expected_session_id
 
-        if not session_id:
+        if not token_session_id:
             raise CustomException(msg="非法凭证,无法获取会话编号")
+        if expected_session_id is not None and token_session_id != expected_session_id:
+            raise CustomException(msg="无权退出他人会话", code=RET.FORBIDDEN.code)
 
+        session_id = expected_session_id or token_session_id
         await RedisCURD(redis).delete(f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}")
         await RedisCURD(redis).delete(f"{RedisInitKeyConfig.REFRESH_TOKEN.key}:{session_id}")
         await RedisCURD(redis).delete(f"{RedisInitKeyConfig.USER_SESSION.key}:{session_id}")

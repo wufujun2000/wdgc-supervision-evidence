@@ -206,6 +206,7 @@ class CoreUserSchema(BaseModel):
     name: str | None = Field(default=None, description="名称")
     dept_id: int | None = Field(default=None, description="部门ID")
     is_superuser: bool = Field(default=False, description="是否超管")
+    pwd_must_change: bool = Field(default=False, description="首次或重置后是否强制改密")
     tenant_id: int | None = Field(default=None, description="所属租户ID（平台域用户为 None）")
 
 
@@ -217,3 +218,4 @@ class AuthSchema(BaseModel):
     user: CoreUserSchema = Field(default_factory=CoreUserSchema, description="用户信息", exclude=True)
     permissions: list[str] = Field(default_factory=list, description="用户权限标识列表")
     menu_ids: list[int] = Field(default_factory=list, description="角色授权的菜单ID列表")
+    session_id: str | None = Field(default=None, description="当前会话ID", exclude=True)

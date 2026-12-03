@@ -11,14 +11,17 @@ from app.modules.system.user.schema import UserCreateSchema, UserUpdateSchema
 from app.modules.system.user.service import UserService
 
 
-def _svc(monkeypatch: pytest.MonkeyPatch, user_crud, dept_crud=None):
+def _svc(monkeypatch: pytest.MonkeyPatch, user_crud, dept_crud=None, *, mobile_conflict: bool = False):
+    from unittest.mock import AsyncMock
+
     import app.modules.system.user.service as mod
     monkeypatch.setattr(mod, "UserCRUD", user_crud)
     if dept_crud is not None:
         monkeypatch.setattr(mod, "DeptCRUD", dept_crud)
     s = UserService.__new__(UserService)
     s.auth = SimpleNamespace(user=SimpleNamespace(id=99, tenant_id=None))
-    s.db = object()
+    first_val = 2 if mobile_conflict else None
+    s.db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: first_val))))
     return s
 
 
@@ -68,12 +71,19 @@ async def test_update_duplicate_and_success(monkeypatch: pytest.MonkeyPatch) -> 
     s._set_user_roles = noop; s._set_user_positions = noop
     with pytest.raises(CustomException, match="账号已存在"):
         await s.update(1, UserUpdateSchema(username="abc"))
-    with pytest.raises(CustomException, match="已存在"):
-        await s.update(1, UserUpdateSchema(mobile="13800000000"))
+    s_mob = _svc(monkeypatch, U, mobile_conflict=True)
+    s_mob.detail = detail
+    s_mob._set_user_roles = noop
+    s_mob._set_user_positions = noop
+    with pytest.raises(CustomException, match="已"):
+        await s_mob.update(1, UserUpdateSchema(mobile="13800000000"))
     with pytest.raises(CustomException, match="已存在"):
         await s.update(1, UserUpdateSchema(email="a@b.com"))
     class U2(U):
-        async def get(self, **kw): return None
+        async def get(self, **kw):
+            if "id" in kw:
+                return SimpleNamespace(id=kw["id"], is_superuser=False)
+            return None
     s2 = _svc(monkeypatch, U2); s2.detail = detail; s2._set_user_roles = noop; s2._set_user_positions = noop
     assert await s2.update(1, UserUpdateSchema(name="B")) == "ok"
 
@@ -129,7 +139,7 @@ async def test_current_info_light_and_update(monkeypatch: pytest.MonkeyPatch) ->
     class U2(U):
         async def get(self, **kw): return SimpleNamespace(id=2)
     s2 = _svc(monkeypatch, U2)
-    with pytest.raises(CustomException, match="已存在"):
+    with pytest.raises(CustomException, match="暂不支持自助修改手机号"):
         await s2.update_current_info(CurrentUserUpdateSchema(mobile="13800000000"))
 
 

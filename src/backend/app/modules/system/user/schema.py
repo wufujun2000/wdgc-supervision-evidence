@@ -18,7 +18,7 @@ from app.modules.system.role.schema import RoleOutSchema
 
 PASSWORD_FIELD_DESC = (
     f"密码（{settings.PASSWORD_MIN_LENGTH}-{settings.PASSWORD_MAX_LENGTH} 位，"
-    "需包含字母、数字、符号中的至少两类）"
+    "必须同时包含大写字母、小写字母和数字）"
 )
 
 
@@ -184,23 +184,16 @@ class UserRegisterSchema(BaseModel):
 
 
 class UserUpdateSchema(CurrentUserUpdateSchema):
-    """更新"""
+    """更新（S-01 封窗：严禁通过通用更新接口传入/改写明文密码）"""
 
     model_config = ConfigDict(from_attributes=True)
 
     username: str | None = Field(default=None, max_length=32, description="用户名")
-    password: str | None = Field(default=None, description=PASSWORD_FIELD_DESC)
     status: int | None = Field(default=None, ge=0, le=1, description="状态(0:启动 1:停用)")
     description: str | None = Field(default=None, max_length=255, description="备注")
     dept_id: int | None = Field(default=None, description="部门ID")
     role_ids: list[int] | None = Field(default=[], description="角色ID列表")
     position_ids: list[int] | None = Field(default=[], description="岗位ID列表")
-
-    @field_validator("password")
-    @classmethod
-    def validate_password(cls, value: str | None):
-        """校验密码：长度与复杂度（未填写表示不改密码）"""
-        return password_validator(value)
 
     @field_validator("username")
     @classmethod

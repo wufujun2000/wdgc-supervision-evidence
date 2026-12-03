@@ -63,6 +63,7 @@ else:
 settings.POOL_SIZE = 1
 settings.MAX_OVERFLOW = 1
 settings.CAPTCHA_ENABLE = False  # 测试环境关闭验证码
+settings.LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 1000  # 测试共享 testclient IP 避免跨用例误触 429；限流专测通过 monkeypatch 调小阈值
 
 # ============================================================
 # Mock Redis — dict 存储，支持 get/set/delete/exists/keys/ttl/expire
@@ -107,6 +108,17 @@ def _redis_ttl(name: bytes) -> int:
 
 async def _redis_expire(name: bytes, time: int) -> bool:
     return name in _mock_redis_store
+
+
+async def _redis_incr(name: bytes, amount: int = 1) -> int:
+    raw = _mock_redis_store.get(name)
+    try:
+        current = int(raw.decode() if isinstance(raw, bytes) else raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        current = 0
+    current += amount
+    _mock_redis_store[name] = str(current).encode() if isinstance(name, bytes) else str(current)  # type: ignore[assignment]
+    return current
 
 
 async def _redis_flushall(asynchronous: bool = False) -> bool:
@@ -166,6 +178,7 @@ _mock_redis.keys = AsyncMock(side_effect=_redis_keys)
 _mock_redis.exists = AsyncMock(side_effect=_redis_exists)
 _mock_redis.ttl = AsyncMock(side_effect=_redis_ttl)
 _mock_redis.expire = AsyncMock(side_effect=_redis_expire)
+_mock_redis.incr = AsyncMock(side_effect=_redis_incr)
 _mock_redis.flushall = AsyncMock(side_effect=_redis_flushall)
 _mock_redis.flushdb = AsyncMock(side_effect=_redis_flushdb)
 _mock_redis.close = AsyncMock(side_effect=_redis_close)
@@ -272,6 +285,10 @@ def _redis_keys_str_compat(monkeypatch: pytest.MonkeyPatch):
         return [key for key in _mock_redis_store if str(key).startswith(prefix)]
 
     monkeypatch.setattr(_mock_redis, "keys", AsyncMock(side_effect=_keys))
+    for k in list(_mock_redis_store):
+        ks = k.decode() if isinstance(k, bytes) else str(k)
+        if ks.startswith(("login_rate_limit:", "wx_qrcode_rate_limit:")):
+            _mock_redis_store.pop(k, None)
 
 
 def assert_route(

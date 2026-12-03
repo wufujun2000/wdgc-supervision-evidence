@@ -11,6 +11,8 @@ contextvars 实现：每个请求/任务独立副本，防止 TestClient 复用�
   签发/核销 API 与审计表不在 B0 范围。
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import ClassVar
@@ -53,3 +55,13 @@ class TenantRequestContext:
         if context is None or context.tenant_id is None:
             raise CustomException(msg="缺少租户上下文，禁止访问租户数据", code=RET.FORBIDDEN.code)
         return context.tenant_id
+
+
+@contextmanager
+def cleared_tenant_context() -> Iterator[None]:
+    """在平台/系统级全库操作期间临时清空租户上下文，退出时恢复。"""
+    token = TenantRequestContext._current.set(None)
+    try:
+        yield
+    finally:
+        TenantRequestContext._current.reset(token)

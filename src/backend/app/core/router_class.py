@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from collections.abc import Callable, Coroutine
 from typing import Any, TypedDict
@@ -6,6 +7,7 @@ from typing import Any, TypedDict
 from fastapi import Request, Response
 from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 from app.config.setting import settings
 from app.core.database import async_db_session
@@ -31,16 +33,55 @@ _SENSITIVE_KEYS: set[str] = {
     "client_secret",
     "secret_key",
     "authorization",
+    "private_key",
+    "passphrase",
+    "login_code",
+    "session_key",
+    "openid",
+    "unionid",
+    "cookie",
+    "access_key",
+    "secret_access_key",
+    "mobile",
+    "phone",
 }
+_SENSITIVE_SUBSTRINGS: tuple[str, ...] = ("password", "token", "secret", "authorization", "private_key", "passphrase")
+_NON_SECRET_KEYS: set[str] = {"must_change_password", "pwd_must_change"}
+_SENSITIVE_AUTH_PATHS: tuple[str, ...] = (
+    "/system/auth/login",
+    "/system/auth/token/refresh",
+    "/system/auth/logout",
+    "/system/auth/wx-login",
+    "/system/auth/wx-phone-login",
+    "/system/auth/wx-bind",
+    "/system/user/password/",
+    "/platform/user-admin/",
+)
+_JWT_REGEX = re.compile(r"eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}")
 _REDACTED = "******"
 
 
+def _is_sensitive_key(key: Any, val: Any = None) -> bool:
+    k = str(key).lower()
+    if k in _NON_SECRET_KEYS:
+        return False
+    if k == "code" and isinstance(val, str):
+        return True
+    return k in _SENSITIVE_KEYS or any(sub in k for sub in _SENSITIVE_SUBSTRINGS)
+
+
+def _redact_text(text: str) -> str:
+    return _JWT_REGEX.sub(_REDACTED, text)
+
+
 def _redact_sensitive(obj: Any) -> Any:
-    """递归脱敏 dict/list 中的敏感字段（键名匹配不区分大小写）。"""
+    """递归脱敏 dict/list 中的敏感字段，并对字符串中的 JWT 片段兜底脱敏。"""
     if isinstance(obj, dict):
-        return {k: (_REDACTED if str(k).lower() in _SENSITIVE_KEYS else _redact_sensitive(v)) for k, v in obj.items()}
+        return {k: (_REDACTED if _is_sensitive_key(k, v) else _redact_sensitive(v)) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_redact_sensitive(item) for item in obj]
+    if isinstance(obj, str):
+        return _redact_text(obj)
     return obj
 
 
@@ -70,7 +111,17 @@ async def _write_operation_log_async(log_data: OperationLogRecord) -> None:
 
 
 class OperationLogRoute(APIRoute):
-    """操作日志路由 — 按配置的 HTTP 方法自动记录请求/响应并后台异步写入。"""
+    """操作日志路由 — 按配置的 HTTP 方法自动记录请求/响应并在请求事务提交退出后落库。"""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        pending: list[OperationLogRecord] = []
+        scope["_operation_log_pending"] = pending
+        try:
+            await super().handle(scope, receive, send)
+        finally:
+            scope.pop("_operation_log_pending", None)
+        for log_data in pending:
+            await _write_operation_log_async(log_data)
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         original_route_handler = super().get_route_handler()
@@ -85,21 +136,31 @@ class OperationLogRoute(APIRoute):
 
             try:
                 oper_param: dict[str, Any] = {}
-                content_type = request.headers.get("Content-Type", "")
+                content_type = request.headers.get("Content-Type", "").lower()
+                is_sensitive_path = any(p in request.url.path for p in _SENSITIVE_AUTH_PATHS)
                 if content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
                     try:
                         form_data = await request.form()
                         # 过滤 UploadFile 对象并脱敏凭据字段
-                        oper_param["form"] = {k: (_REDACTED if k.lower() in _SENSITIVE_KEYS else v) for k, v in form_data.items() if not hasattr(v, "read")}
+                        oper_param["form"] = {
+                            k: (_REDACTED if _is_sensitive_key(k) else _redact_text(str(v)))
+                            for k, v in form_data.items()
+                            if not hasattr(v, "read")
+                        }
                     except Exception:
                         oper_param["form"] = {}
                 else:
                     payload = await request.body()
                     if payload:
                         try:
-                            oper_param["body"] = _redact_sensitive(json.loads(payload.decode()))
+                            parsed = json.loads(payload.decode())
+                            if isinstance(parsed, str) and (is_sensitive_path or _JWT_REGEX.search(parsed)):
+                                oper_param["body"] = _REDACTED
+                            else:
+                                oper_param["body"] = _redact_sensitive(parsed)
                         except (json.JSONDecodeError, UnicodeDecodeError):
-                            oper_param["body"] = payload.decode("utf-8", errors="ignore")
+                            raw_text = payload.decode("utf-8", errors="ignore")
+                            oper_param["body"] = _REDACTED if is_sensitive_path else _redact_text(raw_text)
 
                 if request.path_params:
                     oper_param["path_params"] = dict(request.path_params)
@@ -108,11 +169,14 @@ class OperationLogRoute(APIRoute):
                 if len(log_payload) > 2000:
                     log_payload = "请求参数过长"
 
-                is_json = "application/json" in response.headers.get("Content-Type", "")
+                is_json = "application/json" in response.headers.get("Content-Type", "").lower()
                 if is_json:
                     # 响应体同样脱敏：登录/刷新响应含 access_token，明文入库等于 token 泄露
                     try:
-                        response_data = json.dumps(_redact_sensitive(json.loads(bytes(response.body).decode())), ensure_ascii=False).encode()
+                        response_str = json.dumps(_redact_sensitive(json.loads(bytes(response.body).decode())), ensure_ascii=False)
+                        if len(response_str) > 4000:
+                            response_str = json.dumps({"truncated": True}, ensure_ascii=False)
+                        response_data = response_str.encode()
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         response_data = b"{}"
                 else:
@@ -129,7 +193,11 @@ class OperationLogRoute(APIRoute):
                     "description": (route.summary or "") if route else "",
                     "request_ip": get_client_ip(request),
                 }
-                response.background = BackgroundTask(_write_operation_log_async, log_data)
+                pending_logs = request.scope.get("_operation_log_pending")
+                if isinstance(pending_logs, list):
+                    pending_logs.append(log_data)
+                else:
+                    response.background = BackgroundTask(_write_operation_log_async, log_data)
             except Exception:
                 logger.warning("操作日志采集异常: {}", request.url.path, exc_info=True)
             return response

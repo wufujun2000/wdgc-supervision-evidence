@@ -16,6 +16,7 @@
 """
 
 import json
+from contextlib import nullcontext
 from typing import Any
 from urllib.parse import urlencode
 
@@ -400,6 +401,7 @@ async def bind_wx_openid(
     from app.modules.system.auth.service import (
         check_password_lock,
         clear_password_failures,
+        find_user_by_account,
         register_password_failure,
     )
     from app.utils.password_util import PwdUtil
@@ -410,15 +412,18 @@ async def bind_wx_openid(
     session_data = await code2session(code=code)
     openid = session_data["openid"]
 
-    user = await UserCRUD(AuthSchema(), db).get(username=username)
+    acct = (username or "").strip()
+    user = await UserCRUD(AuthSchema(), db).get(username=acct) if acct else None
+    if user is None and acct:
+        user = await find_user_by_account(db, acct)
     if not user or user.is_deleted:
         raise CustomException(msg="账号或密码错误", code=RET.FORBIDDEN.code)
-    await check_password_lock(redis, user.username)
+    await check_password_lock(redis, user.id)
     if not await PwdUtil.averify_password(plain_password=password, password_hash=user.password):
-        await register_password_failure(redis, user.username)
+        await register_password_failure(redis, user.id)
         raise CustomException(msg="账号或密码错误", code=RET.FORBIDDEN.code)
     if user.status != 0:
-        raise CustomException(msg="用户已被停用", code=RET.FORBIDDEN.code)
+        raise CustomException(msg="用户已被停用", code=RET.FORBIDDEN.code, error_code=error_codes.USER_DISABLED)
     if await is_wx_privileged_user(db, user):
         raise CustomException(
             msg="高权限管理账号禁止绑定微信快捷登录，请使用账号密码登录",
@@ -440,7 +445,7 @@ async def bind_wx_openid(
     )
     if own_binding:
         if own_binding.openid == openid:
-            await clear_password_failures(redis, user.username)
+            await clear_password_failures(redis, user.id)
             return  # 幂等：重复绑定同一 openid
         raise CustomException(
             msg="该账号已绑定其他微信，请先解绑后再绑定",
@@ -455,11 +460,14 @@ async def bind_wx_openid(
             error_code=error_codes.WX_OPENID_CONFLICT,
         )
 
-    db.add(SysUserWxBindingModel(user_id=user.id, openid=openid, unionid=session_data.get("unionid")))
     try:
-        await db.flush()
+        tx_ctx = db.begin_nested() if isinstance(db, AsyncSession) else nullcontext()
+        async with tx_ctx:
+            db.add(SysUserWxBindingModel(user_id=user.id, openid=openid, unionid=session_data.get("unionid")))
+            await db.flush()
     except IntegrityError as exc:
-        await db.rollback()
+        if not isinstance(db, AsyncSession):
+            await db.rollback()
         err_text = str(exc)
         if "uq_sys_user_wx_binding_openid" in err_text or "sys_user_wx_binding.openid" in err_text:
             raise CustomException(
@@ -487,7 +495,7 @@ async def bind_wx_openid(
         )
         if existing_own:
             if existing_own.openid == openid:
-                await clear_password_failures(redis, user.username)
+                await clear_password_failures(redis, user.id)
                 return
             raise CustomException(
                 msg="该账号已绑定其他微信，请先解绑后再绑定",
@@ -511,7 +519,7 @@ async def bind_wx_openid(
         detail={"channel": "wx_mini"},
     )
     await db.flush()
-    await clear_password_failures(redis, user.username)
+    await clear_password_failures(redis, user.id)
     logger.info(f"微信 openid 绑定成功: user_id={user.id}")
 
 

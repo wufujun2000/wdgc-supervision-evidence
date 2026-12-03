@@ -12,7 +12,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.enums import RET
@@ -134,13 +135,28 @@ class BaselineService:
         return version
 
     async def _require_draft(self, version_id: int) -> PlatNodeBaselineVersionModel:
-        version = await self._get_version_or_404(version_id)
+        """B-05：对草稿版本行加写锁/FOR UPDATE，防止并发导入与发版竞态篡改已发布基线。"""
+        conditions = (
+            PlatNodeBaselineVersionModel.id == version_id,
+            PlatNodeBaselineVersionModel.is_deleted.is_(False),
+        )
+        if self.db.get_bind().dialect.name != "sqlite":
+            version = await self.db.scalar(select(PlatNodeBaselineVersionModel).where(*conditions).with_for_update())
+        else:
+            await self.db.execute(
+                update(PlatNodeBaselineVersionModel).where(*conditions).values(status=PlatNodeBaselineVersionModel.status)
+            )
+            version = await self.db.scalar(select(PlatNodeBaselineVersionModel).where(*conditions))
+        if version is None or version.is_deleted:
+            raise CustomException(msg=f"基线版本不存在: {version_id}", code=RET.NOT_FOUND.code)
         if version.status != 0:
             raise CustomException(msg=f"版本 {version.version_code} 已发布/归档，禁止改写（升级请新建版本）", code=RET.CONFLICT.code)
         return version
 
     async def import_nodes(self, version_id: int, rows: list[StandardNodeRowSchema]) -> int:
         """向草稿版本导入节点行（整体校验通过后落库；批次内/库内重复 node_code 均拒绝）。"""
+        if not rows:
+            raise CustomException(msg="导入节点列表不能为空", code=RET.DATAERR.code)
         await self._require_draft(version_id)
         seen: set[str] = set()
         batch_duplicated: set[str] = set()
@@ -157,45 +173,53 @@ class BaselineService:
         duplicated = existing.intersection(seen)
         if duplicated:
             raise CustomException(msg=f"节点编号已存在: {sorted(duplicated)}", code=RET.DATAEXIST.code)
-        for row in rows:
-            self.db.add(
-                PlatStandardNodeModel(
-                    version_id=version_id,
-                    node_code=row.node_code,
-                    volume=row.volume,
-                    seq=row.seq,
-                    category_code=row.category_code,
-                    stage_code=row.stage_code,
-                    capture_mode=str(row.capture_mode),
-                    process_name=row.process_name,
-                    risk_desc=row.risk_desc,
-                    supervision_duty=row.supervision_duty,
-                    capture_timing=row.capture_timing,
-                    capture_content=row.capture_content,
-                    related_documents=row.related_documents,
-                    sub_table_group=row.sub_table_group,
-                    sub_table=row.sub_table,
-                    status=0,
-                )
-            )
-        await self.db.flush()
+        try:
+            async with self.db.begin_nested():
+                for row in rows:
+                    self.db.add(
+                        PlatStandardNodeModel(
+                            version_id=version_id,
+                            node_code=row.node_code,
+                            volume=row.volume,
+                            seq=row.seq,
+                            category_code=row.category_code,
+                            stage_code=row.stage_code,
+                            capture_mode=str(row.capture_mode),
+                            process_name=row.process_name,
+                            risk_desc=row.risk_desc,
+                            supervision_duty=row.supervision_duty,
+                            capture_timing=row.capture_timing,
+                            capture_content=row.capture_content,
+                            related_documents=row.related_documents,
+                            sub_table_group=row.sub_table_group,
+                            sub_table=row.sub_table,
+                            status=0,
+                        )
+                    )
+                await self.db.flush()
+        except IntegrityError as exc:
+            raise CustomException(msg="节点编号与同版本已有节点冲突", code=RET.DATAEXIST.code) from exc
         await self.db.commit()
         return len(rows)
 
     async def publish_version(self, version_id: int) -> BaselineVersionOutSchema:
-        """发布版本：非空校验＋计数快照＋冻结（此后节点行只读）。"""
+        """发布版本：非空校验＋仅统计启用行(status=0)计数快照＋冻结（此后节点行只读）。"""
         version = await self._require_draft(version_id)
         counts = (
             await self.db.execute(
                 select(
                     func.count(PlatStandardNodeModel.id),
                     func.coalesce(func.sum(case((PlatStandardNodeModel.capture_mode == "V", 1), else_=0)), 0),
-                ).where(PlatStandardNodeModel.version_id == version_id, PlatStandardNodeModel.is_deleted.is_(False))
+                ).where(
+                    PlatStandardNodeModel.version_id == version_id,
+                    PlatStandardNodeModel.status == 0,
+                    PlatStandardNodeModel.is_deleted.is_(False),
+                )
             )
         ).one()
         total, v_count = int(counts[0]), int(counts[1])
         if total == 0:
-            raise CustomException(msg="空版本禁止发布", code=RET.CONFLICT.code)
+            raise CustomException(msg="无启用节点，空版本禁止发布", code=RET.CONFLICT.code)
         version.status = 1
         version.node_count = total
         version.v_count = v_count

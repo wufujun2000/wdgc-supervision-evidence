@@ -21,7 +21,7 @@ from app.core.base_crud import TenantCRUDBase
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.core.tenant_context import TenantRequestContext
-from app.core.tenant_permission import HAZARD_CODES, require_permission, require_project_role
+from app.core.tenant_permission import HAZARD_CODES, has_any_permission, require_permission, require_project_role
 from app.modules.platform.member.crud import MemberIsolatedCRUD
 from app.modules.platform.member.service import for_update_suffix, lock_member_for_update, write_identity_audit
 
@@ -55,13 +55,47 @@ class TenantProjectService:
         project = await crud.create(
             data={"project_code": project_code, "name": data.name, "description": data.description, "status": 0}
         )
+        await write_identity_audit(
+            self.db,
+            event_type="project_create",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=project.tenant_id,
+            detail={"project_id": project.id, "project_code": project.project_code, "name": project.name},
+        )
         # m-05：EXPIRE_ON_COMMIT=True 时 commit 后属性过期，先生成响应再提交
         out = ProjectOutSchema.model_validate(project)
         await self.db.commit()
         return out
 
     async def list_projects(self) -> list[ProjectOutSchema]:
-        projects = await ProjectCRUD(self.auth, self.db).get_list()
+        """B-01：Owner 及获 project_manage / project_member_assign 管理员看本企全量项目；普通成员仅看本人当前有在任任命的项目。"""
+        if await has_any_permission(self.db, {"project_manage", "project_member_assign"}):
+            projects = await ProjectCRUD(self.auth, self.db).get_list()
+            return [ProjectOutSchema.model_validate(project) for project in projects]
+        context = TenantRequestContext.get()
+        if context is None or context.tenant_id is None or context.member_id is None:
+            raise CustomException(msg="缺少租户成员上下文", code=RET.FORBIDDEN.code)
+        projects = (
+            (
+                await self.db.execute(
+                    select(BizProjectModel)
+                    .join(BizProjectMemberModel, BizProjectMemberModel.project_id == BizProjectModel.id)
+                    .where(
+                        BizProjectModel.tenant_id == context.tenant_id,
+                        BizProjectModel.is_deleted == False,  # noqa: E712
+                        BizProjectMemberModel.tenant_id == context.tenant_id,
+                        BizProjectMemberModel.member_id == context.member_id,
+                        BizProjectMemberModel.status == 0,
+                        BizProjectMemberModel.is_deleted == False,  # noqa: E712
+                    )
+                    .distinct()
+                    .order_by(BizProjectModel.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
         return [ProjectOutSchema.model_validate(project) for project in projects]
 
     async def _member_out(self, appointment: BizProjectMemberModel) -> ProjectMemberOutSchema:
@@ -205,6 +239,21 @@ class TenantProjectService:
             )
 
         appointment_id = await self._create_appointment(project_id, data.member_id, data.role_code, hazard_codes)
+        await write_identity_audit(
+            self.db,
+            event_type="appointment_assign",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=tenant_id,
+            member_id=data.member_id,
+            user_id=member["user_id"],
+            detail={
+                "project_id": project_id,
+                "role_code": data.role_code,
+                "hazard_codes": hazard_codes,
+                "appointment_id": appointment_id,
+            },
+        )
         out = await self._member_out(await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=appointment_id))
         await self.db.commit()
         return out
@@ -286,8 +335,12 @@ class TenantProjectService:
         return out
 
     async def list_project_members(self, project_id: int) -> list[ProjectMemberOutSchema]:
-        # 项目任命门控：仅当前项目任职成员可读；Owner/Admin 未任命同样 403
-        await require_project_role(self.db, project_id)
+        # 跨租户前置校验：即便他租户 Owner 拥有 project_member_assign，也不得访问非本租户项目
+        if not await ProjectCRUD(self.auth, self.db).get(id=project_id):
+            raise CustomException(msg="无权访问该项目成员列表", code=RET.FORBIDDEN.code)
+        # B-01：Owner 或获 project_member_assign 权限管理员可打开 P-TEN-05 查看本项目任命名单；其余仅在任项目成员可读
+        if not await has_any_permission(self.db, {"project_member_assign"}):
+            await require_project_role(self.db, project_id)
         appointments = await ProjectMemberCRUD(self.auth, self.db).get_list(search={"project_id": project_id})
         return [await self._member_out(appointment) for appointment in appointments]
 
@@ -296,11 +349,21 @@ class TenantProjectService:
         from sqlalchemy import text
 
         await require_permission(self.db, "project_member_assign")
-        await self._lock_project(project_id)
+        project = await self._lock_project(project_id)
         appointment = await ProjectMemberCRUD(self.auth, self.db).get_or_404(id=appointment_id, msg="任命不存在")
         if appointment.project_id != project_id:
             raise CustomException(msg="任命不属于当前项目", code=RET.NOT_FOUND.code)
-        await self.db.execute(
+        res = await self.db.execute(
             text("UPDATE biz_project_member SET status = 1 WHERE id = :id AND status = 0"), {"id": appointment.id}
         )
+        if res.rowcount:
+            await write_identity_audit(
+                self.db,
+                event_type="appointment_disable",
+                source="tenant",
+                operator_user_id=self.auth.user.id,
+                tenant_id=project["tenant_id"],
+                member_id=appointment.member_id,
+                detail={"project_id": project_id, "appointment_id": appointment.id, "role_code": appointment.role_code},
+            )
         await self.db.commit()
