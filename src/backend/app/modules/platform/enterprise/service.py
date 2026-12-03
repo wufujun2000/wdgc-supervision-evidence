@@ -4,7 +4,6 @@
 配合 H-02 认证实时校验，做到「冻结即失效」。
 """
 
-import json
 import uuid
 
 from redis.asyncio.client import Redis
