@@ -70,6 +70,7 @@ class TenantNodeExtService:
             category_code=str(CATEGORY_BY_VOLUME[volume]),
             stage_code=data.stage_code,
             capture_mode=str(data.capture_mode),
+            min_duty_role=str(data.min_duty_role) if data.min_duty_role else None,
             process_name=data.process_name,
             risk_desc=data.risk_desc,
             supervision_duty=data.supervision_duty,
@@ -85,6 +86,29 @@ class TenantNodeExtService:
                 await self.db.flush()
         except IntegrityError as exc:
             raise CustomException(msg=f"扩展节点编号已存在: {data.node_code}", code=RET.DATAEXIST.code) from exc
+        out = TenantNodeExtOutSchema.model_validate(ext)
+        await self.db.commit()
+        return out
+
+    async def update_extension_duty_role(
+        self, tenant_id: int, node_code: str, min_duty_role: str | None
+    ) -> TenantNodeExtOutSchema:
+        """租户手标扩展节点最低履职角色（SA/SP/SZ，系统不推导）。"""
+        if min_duty_role is not None and min_duty_role not in {"SA", "SP", "SZ"}:
+            raise CustomException(msg=f"最低履职角色仅允许 SA/SP/SZ: {min_duty_role!r}", code=RET.ERROR.code)
+        ext = (
+            await self.db.execute(
+                select(BizTenantNodeExtModel).where(
+                    BizTenantNodeExtModel.tenant_id == tenant_id,
+                    BizTenantNodeExtModel.node_code == node_code,
+                    BizTenantNodeExtModel.is_deleted.is_(False),
+                )
+            )
+        ).scalar_one_or_none()
+        if ext is None:
+            raise CustomException(msg=f"扩展节点不存在: {node_code}", code=RET.NOT_FOUND.code)
+        ext.min_duty_role = min_duty_role
+        await self.db.flush()
         out = TenantNodeExtOutSchema.model_validate(ext)
         await self.db.commit()
         return out

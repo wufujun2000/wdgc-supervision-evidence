@@ -99,11 +99,14 @@ class EnterpriseService:
                 new_user, admin_initial_password = await create_login_account(self.auth, self.db, data.admin_account)
                 admin_user_id = new_user.id
                 admin_username = new_user.username
+            from app.modules.platform.member.service import generate_tenant_emp_no
+
+            emp_no = await generate_tenant_emp_no(self.db, enterprise.id)
             # ADR-001：首名成员＋唯一 Owner＋开通审计（任一步失败整体回滚，不留无 Owner 可用租户）
             try:
                 async with self.db.begin_nested():
                     member = await MemberCRUD(self.auth, self.db).create(
-                        data={"tenant_id": enterprise.id, "user_id": admin_user_id, "emp_no": None, "status": 0}
+                        data={"tenant_id": enterprise.id, "user_id": admin_user_id, "emp_no": emp_no, "status": 0}
                     )
             except IntegrityError as exc:
                 if "uq_biz_tenant_member_active_user_guard" in str(exc):

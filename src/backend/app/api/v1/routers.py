@@ -33,6 +33,7 @@ from app.modules.task.storage.transfer.controller import StorageTransferRouter
 from app.modules.task.storage.workflow.controller import StorageWorkflowRouter
 from app.modules.tenant.member.controller import TenantMemberRouter
 from app.modules.tenant.project.controller import TenantProjectRouter
+from app.modules.tenant.project_node.controller import TenantProjectNodeRouter
 
 # 域前缀 → 该域 controller 清单（唯一路由事实来源）
 DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
@@ -68,7 +69,7 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
     "/generator": [GenRouter],
     "/common": [FileRouter],
     "/ops": [SshRouter, DbConsoleRouter],
-    "/tenant": [TenantMemberRouter, TenantProjectRouter],
+    "/tenant": [TenantMemberRouter, TenantProjectRouter, TenantProjectNodeRouter],
     "/platform": [EnterpriseRouter, PlatformUserAdminRouter],
 }
 

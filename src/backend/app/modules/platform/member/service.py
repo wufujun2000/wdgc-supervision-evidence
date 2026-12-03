@@ -15,6 +15,7 @@ DEC-002 跨企业流转闭环（本模块为唯一实现点，四类入口共用
 """
 
 import json
+import uuid
 
 from redis.asyncio.client import Redis
 from sqlalchemy import select
@@ -379,8 +380,30 @@ async def disable_member_core(
     return target_user_id, True
 
 
+async def generate_tenant_emp_no(db: AsyncSession, tenant_id: int) -> str:
+    """生成企业内唯一工号（EMP-{8HEX}），查重包含历史已停用/软删记录，严禁复用他人历史工号。"""
+    from sqlalchemy import text
+
+    for _ in range(32):
+        candidate = f"EMP-{uuid.uuid4().hex[:8].upper()}"
+        exists = (
+            await db.execute(
+                text("SELECT id FROM biz_tenant_member WHERE tenant_id = :tid AND emp_no = :emp_no LIMIT 1"),
+                {"tid": tenant_id, "emp_no": candidate},
+            )
+        ).first()
+        if not exists:
+            return candidate
+    raise CustomException(msg="自动生成企业工号失败，请重试", code=RET.ERROR.code)
+
+
 async def purge_user_sessions(redis: Redis, user_ids: set[int]) -> int:
     """清退指定账号的全部会话（USER_SESSION/ACCESS/REFRESH 三键）。"""
+    return await purge_user_sessions_by_client(redis, user_ids, client=None)
+
+
+async def purge_user_sessions_by_client(redis: Redis, user_ids: set[int], *, client: str | None = None) -> int:
+    """按端型（或全端 client=None）清退指定账号会话（USER_SESSION/ACCESS/REFRESH 三键）。"""
     if not user_ids:
         return 0
     crud = RedisCURD(redis)
@@ -396,6 +419,8 @@ async def purge_user_sessions(redis: Redis, user_ids: set[int]) -> int:
         except (TypeError, ValueError):
             continue
         if not isinstance(session_info, dict) or session_info.get("user_id") not in user_ids:
+            continue
+        if client is not None and session_info.get("client") != client:
             continue
         session_id = key_str.rsplit(":", 1)[-1]
         await crud.delete(
@@ -688,10 +713,11 @@ class MemberService:
             if await MemberCRUD(self.auth, self.db).get(tenant_id=tenant_id, user_id=data.user_id):
                 raise CustomException(msg="该账号已是本租户成员", code=RET.CONFLICT.code)
 
+            emp_no = await generate_tenant_emp_no(self.db, tenant_id)
             try:
                 async with self.db.begin_nested():
                     member = await MemberCRUD(self.auth, self.db).create(
-                        data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": data.emp_no, "status": 0}
+                        data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": emp_no, "status": 0}
                     )
             except IntegrityError as exc:
                 if "uq_biz_tenant_member_active_user_guard" in str(exc):
@@ -864,7 +890,7 @@ class MemberService:
             existing = (
                 await self.db.execute(
                     text(
-                        "SELECT id, status FROM biz_tenant_member"
+                        "SELECT id, status, emp_no FROM biz_tenant_member"
                         f" WHERE tenant_id = :tid AND user_id = :uid AND is_deleted = FALSE{for_update_suffix(self.db)}"
                     ),
                     {"tid": tenant_id, "uid": data.user_id},
@@ -913,14 +939,21 @@ class MemberService:
 
             if existing:
                 member_id = existing["id"]
+                if not existing["emp_no"]:
+                    backfill_emp_no = await generate_tenant_emp_no(self.db, tenant_id)
+                    await self.db.execute(
+                        text("UPDATE biz_tenant_member SET emp_no = :emp_no WHERE id = :id"),
+                        {"emp_no": backfill_emp_no, "id": member_id},
+                    )
                 if existing["status"] != 0:
                     await revoke_member_current_grants(self.db, tenant_id=tenant_id, member_id=member_id)
                     await self.db.execute(text("UPDATE biz_tenant_member SET status = 0 WHERE id = :id"), {"id": member_id})
             else:
+                emp_no = await generate_tenant_emp_no(self.db, tenant_id)
                 try:
                     async with self.db.begin_nested():
                         member = await MemberCRUD(self.auth, self.db).create(
-                            data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": data.emp_no, "status": 0}
+                            data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": emp_no, "status": 0}
                         )
                         member_id = member.id
                 except IntegrityError as exc:

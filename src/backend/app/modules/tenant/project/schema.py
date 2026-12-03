@@ -1,27 +1,97 @@
-"""项目与项目任命 Schema（ADR-001）。"""
+"""项目与项目任命 Schema（ADR-001 / DEC-005）。"""
 
+from datetime import date
+from enum import IntEnum
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.base_schema import BaseSchema
 
+# 全国通用唯一项目编码正则：支持 PRJ-YYYY-XXXXXXXX、TJ-YYYY-NNNN 等字母数字连字符编码（禁下划线与首尾连字符）
+PROJECT_CODE_PATTERN = re.compile(r"^[A-Z0-9](?:[A-Z0-9]|-(?=[A-Z0-9])){2,31}$")
+
+
+class ProjectStatus(IntEnum):
+    """项目四态生命周期（DEC-005）：0 在监 / 1 已停工 / 2 筹备中 / 3 已竣工（不可逆）。"""
+
+    IN_SUPERVISION = 0
+    STOPPED = 1
+    PREPARING = 2
+    COMPLETED = 3
+
 
 class ProjectCreateSchema(BaseModel):
     """创建项目（project_manage）。"""
 
-    project_code: str | None = Field(None, max_length=32, pattern=r"^PRJ-[A-Za-z0-9_-]+$", description="项目编码(PRJ-xxx)，缺省自动生成")
+    project_code: str | None = Field(
+        None,
+        max_length=32,
+        description="项目编码（全国通用唯一，缺省服务端自动生成 PRJ-YYYY-XXXXXXXX）",
+    )
     name: str = Field(..., min_length=1, max_length=128, description="项目名称")
+    status: Literal[0, 2] = Field(0, description="初始项目状态(0:在监 2:筹备中，默认在监)")
+    project_record_no: str | None = Field(None, max_length=64, description="施工/工程备案号（选填，不限地区格式）")
+    actual_start_date: date | None = Field(None, description="实际开工日期（选填）")
     description: str | None = Field(None, description="项目描述")
+
+    @field_validator("project_code")
+    @classmethod
+    def validate_project_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        v = value.strip()
+        if not v:
+            return None
+        if not PROJECT_CODE_PATTERN.match(v):
+            raise ValueError("项目编码须为 3-32 位大写字母、数字及连字符")
+        return v
+
+    @field_validator("project_record_no")
+    @classmethod
+    def normalize_record_no(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        v = value.strip()
+        return v or None
+
+
+class ProjectUpdateSchema(BaseModel):
+    """编辑项目基础信息（project_code 建后锁定不可改）。"""
+
+    name: str | None = Field(None, min_length=1, max_length=128, description="项目名称")
+    project_record_no: str | None = Field(None, max_length=64, description="施工/工程备案号")
+    actual_start_date: date | None = Field(None, description="实际开工日期")
+    description: str | None = Field(None, description="项目描述")
+
+    @field_validator("project_record_no")
+    @classmethod
+    def normalize_record_no(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        v = value.strip()
+        return v or None
+
+
+class ProjectStatusChangeSchema(BaseModel):
+    """项目状态流转（DEC-005：已竣工不可逆；转已竣工时 actual_completion_date 必填）。"""
+
+    status: ProjectStatus = Field(..., description="目标状态(0:在监 1:已停工 2:筹备中 3:已竣工[不可逆])")
+    actual_completion_date: date | None = Field(None, description="实际竣工日期（转已竣工时强制必填）")
+    reason: str | None = Field(None, max_length=255, description="状态变更原因（写入身份审计）")
 
 
 class ProjectOutSchema(BaseSchema):
     """项目响应。"""
 
     tenant_id: int = Field(description="所属租户ID")
-    project_code: str = Field(description="项目编码")
+    project_code: str = Field(description="项目编码（全国通用唯一，建后只读）")
     name: str = Field(description="项目名称")
-    status: int = Field(description="项目状态(0:正常 1:停用)")
+    status: int = Field(description="项目状态(0:在监 1:已停工 2:筹备中 3:已竣工)")
+    project_record_no: str | None = Field(default=None, description="施工/工程备案号")
+    actual_start_date: date | None = Field(default=None, description="实际开工日期")
+    actual_completion_date: date | None = Field(default=None, description="实际竣工日期")
     description: str | None = Field(default=None, description="项目描述")
 
 

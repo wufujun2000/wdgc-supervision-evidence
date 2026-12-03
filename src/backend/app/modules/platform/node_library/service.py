@@ -22,6 +22,7 @@ from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel
 from app.modules.platform.node_library.schema import (
     BaselineVersionCreateSchema,
     BaselineVersionOutSchema,
+    StandardNodeOutSchema,
     StandardNodeRowSchema,
 )
 from evidence_contract import CaptureMode, resolve_retention
@@ -185,6 +186,7 @@ class BaselineService:
                             category_code=row.category_code,
                             stage_code=row.stage_code,
                             capture_mode=str(row.capture_mode),
+                            min_duty_role=str(row.min_duty_role) if row.min_duty_role else None,
                             process_name=row.process_name,
                             risk_desc=row.risk_desc,
                             supervision_duty=row.supervision_duty,
@@ -239,3 +241,27 @@ class BaselineService:
             stmt = stmt.where(PlatStandardNodeModel.status == 0)
         stmt = stmt.order_by(PlatStandardNodeModel.volume, PlatStandardNodeModel.seq)
         return list((await self.db.scalars(stmt)).all())
+
+    async def update_node_duty_role(
+        self, version_id: int, node_code: str, min_duty_role: str | None
+    ) -> StandardNodeOutSchema:
+        """后台手标/调整草稿基线节点的最低履职角色（DEC-005：绝不自动推导）。"""
+        await self._require_draft(version_id)
+        if min_duty_role is not None and min_duty_role not in {"SA", "SP", "SZ"}:
+            raise CustomException(msg=f"最低履职角色仅允许 SA/SP/SZ: {min_duty_role!r}", code=RET.ERROR.code)
+        node = (
+            await self.db.execute(
+                select(PlatStandardNodeModel).where(
+                    PlatStandardNodeModel.version_id == version_id,
+                    PlatStandardNodeModel.node_code == node_code,
+                    PlatStandardNodeModel.is_deleted.is_(False),
+                )
+            )
+        ).scalar_one_or_none()
+        if node is None:
+            raise CustomException(msg=f"标准节点不存在: {node_code}", code=RET.NOT_FOUND.code)
+        node.min_duty_role = min_duty_role
+        await self.db.flush()
+        out = StandardNodeOutSchema.model_validate(node)
+        await self.db.commit()
+        return out

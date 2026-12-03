@@ -19,6 +19,7 @@ from evidence_contract.dictionaries import (
     CATEGORY_CODES,
     CATEGORY_DIRS,
     CONTRACT_VERSION,
+    DUTY_ROLE_RANK,
     NON_LIST_CATEGORY_CODE,
     NON_LIST_DIR,
     NON_LIST_SCENES,
@@ -28,8 +29,10 @@ from evidence_contract.dictionaries import (
     TOP_INDEX_DIR,
     AttachTag,
     CaptureMode,
+    DutyRole,
     MediaKind,
     NonListScene,
+    can_role_satisfy_duty,
 )
 from evidence_contract.fields import FIELD_DICTIONARY, FieldDef, FieldGroup
 from evidence_contract.naming import (
@@ -69,6 +72,8 @@ __all__ = [
     "CATEGORY_DIRS",
     "CONTRACT_VERSION",
     "CaptureMode",
+    "DUTY_ROLE_RANK",
+    "DutyRole",
     "EXT_NODE_CODE_PATTERN",
     "FIELD_DICTIONARY",
     "FieldDef",
@@ -93,6 +98,7 @@ __all__ = [
     "build_nonlist_relpath",
     "build_paper_filename",
     "build_paper_relpath",
+    "can_role_satisfy_duty",
     "check_date_dir",
     "check_filename_segment",
     "check_media_filename",

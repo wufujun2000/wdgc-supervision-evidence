@@ -112,10 +112,13 @@ class TenantMemberService:
 
         if await MemberCRUD(self.auth, self.db).get(tenant_id=tenant_id, user_id=user_id):
             raise CustomException(msg="该账号已是本租户成员", code=RET.CONFLICT.code)
+        from app.modules.platform.member.service import generate_tenant_emp_no
+
+        emp_no = await generate_tenant_emp_no(self.db, tenant_id)
         try:
             async with self.db.begin_nested():
                 member = await MemberIsolatedCRUD(self.auth, self.db).create(
-                    data={"user_id": user_id, "emp_no": data.emp_no, "status": 0}
+                    data={"user_id": user_id, "emp_no": emp_no, "status": 0}
                 )
         except IntegrityError as exc:
             if "uq_biz_tenant_member_active_user_guard" in str(exc):

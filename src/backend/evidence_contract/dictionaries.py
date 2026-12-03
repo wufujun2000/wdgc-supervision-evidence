@@ -138,3 +138,33 @@ STAGE_DIRS: dict[str, str] = {code: f"{code}_{name}" for code, name in STAGE_NAM
 # ---------------------------------------------------------------------------
 
 T00_NODE_CODE = "T-00"
+
+
+# ---------------------------------------------------------------------------
+# 最低履职角色（DEC-005）：节点库手标 SA/SP/SZ，系统只校验层级兼容，绝不反向推导
+# ---------------------------------------------------------------------------
+
+
+class DutyRole(StrEnum):
+    """节点最低履职角色：SA 监理员 < SP 专监 < SZ 总监。"""
+
+    SA = "SA"
+    SP = "SP"
+    SZ = "SZ"
+
+
+DUTY_ROLE_RANK: dict[DutyRole, int] = {
+    DutyRole.SA: 1,
+    DutyRole.SP: 2,
+    DutyRole.SZ: 3,
+}
+
+
+def can_role_satisfy_duty(actor_role: str, min_duty_role: str) -> bool:
+    """履职层级向下兼容校验（SZ >= SP >= SA）。"""
+    try:
+        actor = DutyRole(actor_role)
+        required = DutyRole(min_duty_role)
+    except ValueError:
+        return False
+    return DUTY_ROLE_RANK[actor] >= DUTY_ROLE_RANK[required]

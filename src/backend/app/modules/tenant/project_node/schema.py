@@ -1,0 +1,127 @@
+"""项目实际节点台账与总监审查批注 Schema（DEC-005）。"""
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class ProjectNodeStatus(StrEnum):
+    """项目节点极简四态（DEC-005：无审核流与打回流）。"""
+
+    PENDING = "pending"  # 待留证
+    CLOSED_NORMAL = "closed_normal"  # 已闭环（正常）
+    PENDING_RECTIFY = "pending_rectify"  # 待整改复查
+    CLOSED_RECTIFIED = "closed_rectified"  # 已闭环（隐患已销项）
+
+
+class ProjectNodeCreateSchema(BaseModel):
+    """添加项目实际节点（SZ/SP/SA 按工点部位从锁定基线或租户扩展选加，可同码多次添加）。"""
+
+    node_source: Literal["baseline", "ext"] = Field(..., description="节点来源(baseline:平台基线 ext:租户扩展)")
+    standard_node_id: int | None = Field(None, ge=1, description="标准节点ID（node_source=baseline 时必填）")
+    tenant_node_ext_id: int | None = Field(None, ge=1, description="租户扩展节点ID（node_source=ext 时必填）")
+    site_part: str = Field(..., min_length=1, max_length=128, description="工点/部位名称（如 1#基坑东侧）")
+    description: str | None = Field(None, max_length=500, description="备注")
+
+    @field_validator("site_part")
+    @classmethod
+    def validate_site_part(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("工点/部位不能为空")
+        return stripped
+
+    @model_validator(mode="after")
+    def validate_source_id(self):
+        if self.node_source == "baseline":
+            if self.standard_node_id is None or self.tenant_node_ext_id is not None:
+                raise ValueError("baseline 来源须传 standard_node_id 且不得传 tenant_node_ext_id")
+        else:
+            if self.tenant_node_ext_id is None or self.standard_node_id is not None:
+                raise ValueError("ext 来源须传 tenant_node_ext_id 且不得传 standard_node_id")
+        return self
+
+
+class ProjectNodeSubmitSchema(BaseModel):
+    """节点履职提交闭环（无审批流：无隐患直达 closed_normal，报隐患入 pending_rectify）。"""
+
+    has_defect: bool = Field(False, description="是否发现风险隐患（False:正常闭合 True:进入待整改复查）")
+    rectify_deadline: datetime | None = Field(None, description="整改期限（报隐患时选填）")
+    submit_note: str | None = Field(None, max_length=1000, description="采集/隐患说明")
+
+
+class ProjectNodeRectifyCloseSchema(BaseModel):
+    """整改复查销项闭合（pending_rectify → closed_rectified）。"""
+
+    rectify_note: str | None = Field(None, max_length=1000, description="整改闭合说明")
+
+
+class ProjectNodeOutSchema(BaseModel):
+    """项目实际节点台账响应。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    uuid: str
+    tenant_id: int
+    project_id: int
+    node_source: str
+    standard_node_id: int | None
+    tenant_node_ext_id: int | None
+    baseline_version_id: int | None
+    node_code: str
+    category_code: str
+    stage_code: str
+    capture_mode: str
+    min_duty_role: str
+    process_name: str
+    site_part: str
+    node_status: str
+    has_defect: bool
+    rectify_deadline: datetime | None
+    submitted_by_user_id: int | None
+    submitted_role: str | None
+    submitted_at: datetime | None
+    submit_note: str | None
+    rectified_by_user_id: int | None
+    rectified_role: str | None
+    rectified_at: datetime | None
+    rectify_note: str | None
+    description: str | None
+    lock_version: int
+    created_time: datetime
+    updated_time: datetime
+
+
+class ProjectNodeReviewCreateSchema(BaseModel):
+    """总监审查批注新增入参（只追加、不改节点状态，停工/竣工项目仍允许）。"""
+
+    content: str = Field(..., min_length=1, max_length=2000, description="审查批注正文")
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("审查批注正文不能为空")
+        return stripped
+
+
+class ProjectNodeReviewOutSchema(BaseModel):
+    """总监审查批注响应。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    uuid: str
+    tenant_id: int
+    project_id: int
+    project_node_id: int
+    reviewer_user_id: int
+    reviewer_role: str
+    review_type: str
+    content: str
+    project_status_at_review: int
+    created_time: datetime

@@ -30,6 +30,9 @@ class BizTenantNodeExtModel(TenantModelMixin, UserMixin):
     category_code: Mapped[str] = mapped_column(String(2), index=True, nullable=False, comment="危大类编码(01~11，随册号)")
     stage_code: Mapped[str] = mapped_column(String(2), nullable=False, comment="施工阶段编码(01/02/03，仅属性标注)")
     capture_mode: Mapped[str] = mapped_column(String(1), nullable=False, comment="采集形态(V:视频+照片 P:仅照片，租户手标)")
+    min_duty_role: Mapped[str | None] = mapped_column(
+        String(2), default=None, nullable=True, comment="最低履职角色(SA/SP/SZ，租户手标，系统不推导)"
+    )
     process_name: Mapped[str] = mapped_column(String(255), nullable=False, comment="工序/节点名称")
     risk_desc: Mapped[str | None] = mapped_column(Text, default=None, nullable=True, comment="风险描述")
     supervision_duty: Mapped[str | None] = mapped_column(Text, default=None, nullable=True, comment="监理履职要点")
