@@ -11,8 +11,8 @@ Create Date: 2026-12-03 15:00:00
 - 新增 biz_project_node 与 biz_project_node_review。
 """
 
-from collections.abc import Sequence
 import uuid
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
