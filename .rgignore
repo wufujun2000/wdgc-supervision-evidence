@@ -1,0 +1,3 @@
+# Agent/ripgrep 检索屏蔽（不影响 Git 跟踪；人类仍可直接打开阅读，rg -uu 可绕过）
+# docs/02-prd/：PRD v1~v2.4 已作废历史归档，防止旧口径污染 Agent 上下文
+docs/02-prd/

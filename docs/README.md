@@ -38,6 +38,6 @@ docs/
 ## 三、历史目录只读与冻结红线
 
 1. **`06-collaboration/`（2026-12-02 冻结）**：跨团队协同、PRD 评审与里程碑看板已全面迁移至独立协同仓 `wdgc-supervision-evidence-collab`，本目录严禁继续新增或修改。
-2. **`02-prd/` & 旧 347 节点文件（已作废）**：`PRD_v2.4_基线冻结版.md` 及 `hazard_nodes_seed.json`（347 节点/12 类）仅供历史演进溯源，严禁作为现行开发或评审口径。
+2. **`02-prd/` & 旧 347 节点文件（已作废）**：`PRD_v2.4_基线冻结版.md` 及 `hazard_nodes_seed.json`（347 节点/12 类）仅供历史演进溯源，严禁作为现行开发或评审口径。冻结说明见 [02-prd/README.md](./02-prd/README.md)，并已由根目录 `.rgignore` 屏蔽 Agent 检索。
 3. **`07-contracts/`（禁止手改）**：任何字段、命名、正则、留存修改必须修改 `src/backend/evidence_contract/` 后重跑 `python3 scripts/generate_prd_ch6_contract.py` 并通过 `--check` 校验。
 4. **`99-session-handoff/`（双角色物理隔离）**：仅作跨会话导读指针，严禁作为需求或架构裁定依据；技术侧仅维护 `tech/CURRENT.md`，日常工作不得读取或修改 `expert/`。
