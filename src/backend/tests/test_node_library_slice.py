@@ -350,11 +350,16 @@ def test_migration_upgrade_matches_metadata_and_downgrade(tmp_path: Path) -> Non
             lock_version_migration.upgrade()
 
         inspector = sa.inspect(conn)
+        # DEC-005 / 阶段二迁移(e1f2a3b4c5d6)新增 min_duty_role 列；本切片测仅重放 B1 两份迁移
+        later_migration_columns = {"min_duty_role"}
         for table_name in sorted(new_tables):
             expected = MappedBase.metadata.tables[table_name]
             actual_columns = {column["name"]: column for column in inspector.get_columns(table_name)}
-            assert set(actual_columns) == set(expected.columns.keys()), table_name
+            expected_cols = set(expected.columns.keys()) - later_migration_columns
+            assert set(actual_columns) == expected_cols, table_name
             for column in expected.columns:
+                if column.name in later_migration_columns:
+                    continue
                 actual = actual_columns[column.name]
                 assert actual["nullable"] == column.nullable, f"{table_name}.{column.name} nullable"
                 assert str(actual["type"]).upper() == str(column.type).upper(), f"{table_name}.{column.name} type"

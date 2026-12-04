@@ -137,6 +137,8 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 | `PC_ACCESS_TOKEN_EXPIRE_SECONDS`、`PC_REFRESH_TOKEN_EXPIRE_SECONDS`、`PC_SESSION_MAX_LIFETIME_SECONDS` | 非秘密，影响安全策略 | PC 端 Token 与绝对会话上限策略（2h / 7d / 7d，T-04 固化写入会话快照） |
 | `MP_ACCESS_TOKEN_EXPIRE_SECONDS`、`MP_REFRESH_TOKEN_EXPIRE_SECONDS`、`MP_SESSION_MAX_LIFETIME_SECONDS` | 非秘密，影响安全策略 | 移动端/小程序 Token 与绝对会话上限策略（2h / 14d / 30d，T-04 固化写入会话快照） |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS`、`LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | 非秘密，影响防暴力破解 | IP 维度限流（覆盖账密登录、`wx-bind`、`wx-login`、`wx-phone-login`），生产显式核验 |
+| `WX_QRCODE_RATE_LIMIT_WINDOW_SECONDS`、`WX_QRCODE_RATE_LIMIT_MAX_ATTEMPTS` | 非秘密，影响防刷限流 | 小程序码生成路由（`/wx-qrcode/generate`）窗口与阈值控制（默认 60s / 10 次） |
+| `PUBLIC_REGISTER_ENABLE`、`OAUTH_ENABLE` | 非秘密，影响匿名攻击面 | 一期默认均为 `False` 关闭公网自助注册与第三方 OAuth 跳转，严禁在生产私自开启 |
 | `PASSWORD_FAIL_LOCK_THRESHOLD`、`PASSWORD_FAIL_LOCK_SECONDS` | 非秘密，影响防暴力破解 | 账号级连续密码错次锁定策略（5 错锁 15 分钟，登录/高危复核/`wx-bind` 共用） |
 | `DATA_ENCRYPTION_KEY`、`DATA_ENCRYPTION_OLD_KEYS` | **秘密** | 独立保管；旧键仅用于受控轮换，不得复制开发密钥到生产 |
 | `PROD_CORS_ORIGINS`、`CORS_STRICT_STARTUP`、`ALLOW_METHODS`、`ALLOW_HEADERS`、`ALLOW_CREDENTIALS`、`CORS_EXPOSE_HEADERS` | 非秘密，影响浏览器安全边界 | 生产严格收敛，禁止宽松占位值进入生产 |

@@ -92,7 +92,8 @@ async def test_password_async_hash_verify() -> None:
 def test_password_strength_and_generate() -> None:
     assert PwdUtil.check_password_strength("123456") is not None
     assert PwdUtil.check_password_strength("abcdef") is not None
-    assert PwdUtil.check_password_strength("abc123") is None
+    assert PwdUtil.check_password_strength("abc123") is not None
+    assert PwdUtil.check_password_strength("Abc123") is None
     with pytest.raises(ValueError):
         PwdUtil.generate_strong_password(7)
     p = PwdUtil.generate_strong_password(12)

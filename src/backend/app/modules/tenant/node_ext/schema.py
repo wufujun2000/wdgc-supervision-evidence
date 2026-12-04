@@ -5,7 +5,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.platform.node_library.schema import StandardNodeOutSchema
-from evidence_contract import STAGE_CODES, CaptureMode, is_valid_ext_node_code, node_code_volume
+from evidence_contract import STAGE_CODES, CaptureMode, DutyRole, is_valid_ext_node_code, node_code_volume
 
 
 class TenantNodeExtCreateSchema(BaseModel):
@@ -14,6 +14,7 @@ class TenantNodeExtCreateSchema(BaseModel):
     node_code: str = Field(description="扩展节点编号 A-册-E序（如 A-4-E1）")
     stage_code: str = Field(min_length=2, max_length=2, description="施工阶段编码 01/02/03")
     capture_mode: CaptureMode = Field(description="采集形态 V/P（租户手标，平台不审核不推导）")
+    min_duty_role: DutyRole | None = Field(default=None, description="最低履职角色 SA/SP/SZ（租户手标，系统不推导）")
     process_name: str = Field(min_length=1, max_length=255, description="工序/节点名称")
     risk_desc: str | None = None
     supervision_duty: str | None = None
@@ -52,6 +53,7 @@ class TenantNodeExtOutSchema(BaseModel):
     category_code: str
     stage_code: str
     capture_mode: str
+    min_duty_role: str | None = None
     process_name: str
     base_version_id: int
     status: int

@@ -61,7 +61,7 @@ async def change_current_user_password_controller(
     return SuccessResponse(data=result_dict, msg="修改密码成功, 请重新登录")
 
 
-@UserRouter.put("/password/reset/{id}", summary="重置用户密码", response_model=ResponseSchema[UserOutSchema])
+@UserRouter.put("/password/reset/{id}", summary="重置用户密码（已停用）", response_model=ResponseSchema[UserOutSchema])
 async def reset_password_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_system:user:update"]))],
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -69,6 +69,7 @@ async def reset_password_controller(
     id: Annotated[int, Path(description="用户ID", ge=1)],
     data: Annotated[ResetPasswordSchema, Body(description="重置用户密码参数")],
 ) -> JSONResponse:
+    """S-02 封窗：通用明文重置密码入口已下线，统一由平台超级管理员受控重置。"""
     data.id = id
     result_dict: UserOutSchema = await UserService(auth, db).reset_password(data=data, redis=redis)
     return SuccessResponse(data=result_dict, msg="重置密码成功")
@@ -135,10 +136,11 @@ async def create_user_controller(
 async def update_user_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_system:user:update"]))],
     db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
     id: Annotated[int, Path(description="用户ID", ge=1)],
     data: Annotated[UserUpdateSchema, Body(description="修改用户参数")],
 ) -> JSONResponse:
-    result_dict: UserOutSchema = await UserService(auth, db).update(id=id, data=data)
+    result_dict: UserOutSchema = await UserService(auth, db).update(id=id, data=data, redis=redis)
     return SuccessResponse(data=result_dict, msg="修改用户成功")
 
 
@@ -146,9 +148,10 @@ async def update_user_controller(
 async def delete_user_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_system:user:delete"]))],
     db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
     ids: Annotated[list[int], Body(description="ID列表")],
 ) -> JSONResponse:
-    await UserService(auth, db).delete(ids=ids)
+    await UserService(auth, db).delete(ids=ids, redis=redis)
     return SuccessResponse(msg="删除用户成功")
 
 
@@ -156,9 +159,10 @@ async def delete_user_controller(
 async def batch_set_available_user_controller(
     auth: Annotated[AuthSchema, Security(AuthPermission(["module_system:user:patch"]))],
     db: Annotated[AsyncSession, Depends(db_getter)],
+    redis: Annotated[Redis, Depends(redis_getter)],
     data: Annotated[BatchSetAvailable, Body(description="状态设置")],
 ) -> JSONResponse:
-    await UserService(auth, db).set_available(data=data)
+    await UserService(auth, db).set_available(data=data, redis=redis)
     return SuccessResponse(msg="批量修改用户状态成功")
 
 

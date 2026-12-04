@@ -7,10 +7,11 @@
 严禁把租户角色或项目角色写入平台原生 sys_user_roles。
 """
 
+import uuid
 from typing import TYPE_CHECKING
 
 from sqlalchemy import Computed, ForeignKey, Integer, String, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.core.base_model import TenantModelMixin, UserMixin
 
@@ -24,6 +25,8 @@ class BizTenantMemberModel(TenantModelMixin, UserMixin):
     __tablename__: str = "biz_tenant_member"
     __table_args__ = (
         UniqueConstraint("tenant_id", "user_id", name="uq_biz_tenant_member_tenant_user"),
+        # D-01/DEC-005：同企业内工号唯一且系统自动生成、不可手改
+        UniqueConstraint("tenant_id", "emp_no", name="uq_biz_tenant_member_tenant_emp_no"),
         # DEC-002 在职单企业唯一的数据库兜底：status=0 且未删除时 guard=user_id，
         # 唯一约束保证同一账号全平台至多一条有效成员记录；停用/删除后 guard 为 NULL 释放槽位。
         UniqueConstraint("active_user_guard", name="uq_biz_tenant_member_active_user_guard"),
@@ -31,9 +34,14 @@ class BizTenantMemberModel(TenantModelMixin, UserMixin):
     )
 
     user_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("sys_user.id", ondelete="CASCADE"), index=True, nullable=False, comment="登录账号ID"
+        Integer, ForeignKey("sys_user.id", ondelete="RESTRICT"), index=True, nullable=False, comment="登录账号ID"
     )
-    emp_no: Mapped[str | None] = mapped_column(String(32), default=None, nullable=True, comment="企业内工号")
+    emp_no: Mapped[str] = mapped_column(
+        String(32),
+        default=lambda: f"EMP-{uuid.uuid4().hex[:8].upper()}",
+        nullable=False,
+        comment="企业内工号(系统自动生成，唯一不可手改)",
+    )
     status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="成员状态(0:正常 1:停用)")
     active_user_guard: Mapped[int | None] = mapped_column(
         Integer,
@@ -43,6 +51,13 @@ class BizTenantMemberModel(TenantModelMixin, UserMixin):
     )
 
     user: Mapped["UserModel"] = relationship(foreign_keys=[user_id])
+
+    @validates("emp_no")
+    def _ensure_emp_no(self, _key: str, value: str | None) -> str:
+        """禁止空工号入库（兼容旧测试传入 None）：缺省自动生成 EMP-XXXXXXXX。"""
+        if value is None or not str(value).strip():
+            return f"EMP-{uuid.uuid4().hex[:8].upper()}"
+        return str(value).strip()
 
 
 class BizTenantOwnerModel(TenantModelMixin, UserMixin):

@@ -34,6 +34,7 @@ declare global {
     msg: string;
     status_code: number;
     success: boolean;
+    error_code?: string | null;
   }
 
   /**

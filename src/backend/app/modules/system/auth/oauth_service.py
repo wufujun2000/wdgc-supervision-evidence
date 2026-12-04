@@ -10,13 +10,14 @@
 import json
 import secrets
 from typing import Any, Literal
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlparse
 
 import httpx
 from fastapi import Request
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.enums import RET
 from app.config.setting import settings
 from app.core.base_schema import AuthSchema, JWTOutSchema
 from app.core.exceptions import CustomException
@@ -25,21 +26,58 @@ from app.core.redis_crud import RedisCURD
 from app.modules.system.user.crud import UserCRUD
 from app.modules.system.user.model import UserModel
 
-from .service import LoginService, auto_register_login_user, sanitize_login_name
+from .service import LoginService, sanitize_login_name
 
 OAuthProvider = Literal["wechat", "qq", "github", "gitee"]
 
 STATE_PREFIX = "oauth_state:"
 
 
+def _is_allowed_host(host: str | None) -> bool:
+    """域名白名单校验（fail-closed：空白名单或通配 '*' 均拒绝）。"""
+    if not host:
+        return False
+    allowed_hosts = settings.OAUTH_ALLOWED_HOSTS
+    if not allowed_hosts or allowed_hosts == ["*"]:
+        return False
+    normalized_host = host.lower().strip("[]")
+    for raw_allowed in allowed_hosts:
+        allowed = str(raw_allowed).strip().lower()
+        if not allowed or allowed == "*":
+            continue
+        if allowed.startswith("*."):
+            suffix = allowed[1:]  # ".domain.com"
+            if normalized_host.endswith(suffix) and len(normalized_host) > len(suffix):
+                return True
+        else:
+            bare = allowed.strip("[]")
+            if normalized_host == bare or normalized_host.endswith("." + bare):
+                return True
+    return False
+
+
+def validate_redirect_uri(redirect_uri: str | None) -> str:
+    """严格校验前端回跳地址白名单，阻断开放重定向与令牌劫持。"""
+    if not redirect_uri or not redirect_uri.strip():
+        raise CustomException(msg="缺少 redirect_uri 参数", code=RET.PARAMERR.code)
+    uri = redirect_uri.strip()
+    if any(ch in uri for ch in ("\r", "\n", "\x00")):
+        raise CustomException(msg="非法的回调地址", code=RET.PARAMERR.code)
+    parsed = urlparse(uri)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise CustomException(msg="回调地址必须为合法的 HTTP/HTTPS URL", code=RET.PARAMERR.code)
+    if parsed.username or parsed.password:
+        raise CustomException(msg="回调地址不允许包含认证信息", code=RET.PARAMERR.code)
+    if not _is_allowed_host(parsed.hostname):
+        raise CustomException(msg="回调域名不在白名单范围内", code=RET.FORBIDDEN.code)
+    return uri
+
+
 def _callback_url(request: Request, provider: OAuthProvider) -> str:
     root = str(request.base_url).rstrip("/")
     # 域名白名单校验：防止 Host 头注入攻击重定向到恶意域名
-    allowed_hosts = settings.OAUTH_ALLOWED_HOSTS
-    if allowed_hosts and allowed_hosts != ["*"]:
-        host = request.url.hostname
-        if host is None or not any(host == allowed_host or host.endswith("." + allowed_host) for allowed_host in allowed_hosts):
-            raise CustomException(msg="非法的 OAuth 回调域名")
+    if not _is_allowed_host(request.url.hostname):
+        raise CustomException(msg="非法的 OAuth 回调域名", code=RET.FORBIDDEN.code)
     return f"{root}/system/auth/oauth/{provider}/callback"
 
 
@@ -311,14 +349,8 @@ async def ensure_oauth_user(
     existing = await UserCRUD(auth, db).get(username=username)
     if existing:
         return existing
-    user = await auto_register_login_user(
-        db=db,
-        username=username,
-        display_name=display_name,
-        fail_msg="OAuth 注册失败",
-    )
-    logger.info(f"OAuth 自动注册用户: {username} ({provider})")
-    return user
+    # S-03：禁止任何第三方入口自动建号
+    raise CustomException(msg="未绑定系统账号，禁止自动建号", code=RET.FORBIDDEN.code)
 
 
 async def complete_oauth_login(
@@ -416,21 +448,18 @@ async def start_oauth_login(
     provider: OAuthProvider,
     redirect_uri: str | None,
 ) -> str:
-    """OAuth 发起编排：生成一次性 state 并返回第三方授权页跳转地址。
-
-    缺少 redirect_uri、渠道密钥未配置等异常时降级为错误重定向（回落到默认前端页），
-    保证端点永远返回可跳转地址。
-    """
+    """OAuth 发起编排：先强校验 redirect_uri 白名单再生成一次性 state；一期默认关闭。"""
+    if not settings.OAUTH_ENABLE:
+        raise CustomException(msg="系统已关闭第三方 OAuth 登录", code=RET.FORBIDDEN.code)
+    validated_redirect = validate_redirect_uri(redirect_uri)
     fallback = settings.OAUTH_FRONTEND_FALLBACK
     try:
-        if not redirect_uri:
-            raise CustomException(msg="缺少 redirect_uri 参数")
         state = secrets.token_urlsafe(32)
         await save_oauth_state(
             redis=redis,
             state=state,
             provider=provider,
-            frontend_redirect=redirect_uri,
+            frontend_redirect=validated_redirect,
         )
         return build_authorize_url(
             provider=provider,
@@ -438,11 +467,11 @@ async def start_oauth_login(
             state=state,
         )
     except CustomException as e:
-        return _frontend_error_redirect(redirect_uri or fallback, e.msg)
+        return _frontend_error_redirect(validated_redirect or fallback, e.msg)
     except Exception:
         # 浏览器跳转边界：意外故障不向用户抛裸 500，细节进日志、用户回到错误页（t19）
         logger.exception("OAuth 授权入口处理失败")
-        return _frontend_error_redirect(redirect_uri or fallback, "登录服务暂时不可用，请稍后重试")
+        return _frontend_error_redirect(validated_redirect or fallback, "登录服务暂时不可用，请稍后重试")
 
 
 async def finish_oauth_login(

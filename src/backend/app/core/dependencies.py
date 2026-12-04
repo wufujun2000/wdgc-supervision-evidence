@@ -70,6 +70,27 @@ async def get_current_user(
     )
 
 
+async def get_current_user_for_logout(
+    db: AsyncSession = Depends(db_getter),
+    redis: Redis = Depends(redis_getter),
+    token: str = Depends(OAuth2Schema),
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    request: Request = None,
+) -> AuthSchema:
+    """登出专用认证依赖：仍校验 ACCESS_TOKEN:{sid} 与用户存在性，但允许已过期的 Access JWT 正常退出。"""
+    path = request.url.path if request is not None else "/system/auth/logout"
+    return await _authenticate(
+        token,
+        db,
+        redis,
+        selected_tenant_id=x_tenant_id,
+        allow_frozen_platform=True,
+        allow_frozen_self_info=True,
+        request_path=path,
+        allow_expired_access=True,
+    )
+
+
 WS_TOKEN_SUBPROTOCOL = "access_token"
 
 
@@ -95,7 +116,7 @@ def get_websocket_token(websocket: WebSocket) -> tuple[str | None, str | None]:
 
 
 async def websocket_authenticate(websocket: WebSocket) -> tuple[AuthSchema, str | None]:
-    """WebSocket 握手认证：解析令牌并校验，失败抛 CustomException。
+    """WebSocket 握手认证：解析令牌并校验（含强制改密拦截），失败抛 CustomException。
 
     返回:
     - tuple[AuthSchema, str | None]: (认证信息, 握手需回显的子协议)。
@@ -103,8 +124,12 @@ async def websocket_authenticate(websocket: WebSocket) -> tuple[AuthSchema, str 
     token, subprotocol = get_websocket_token(websocket)
     if not token:
         raise CustomException(msg="未提供认证令牌")
-    async with async_db_session() as db:
-        auth = await _authenticate(token, db, websocket.app.state.redis)
+    ws_path = getattr(getattr(websocket, "url", None), "path", "") or "/ws"
+    try:
+        async with async_db_session() as db:
+            auth = await _authenticate(token, db, websocket.app.state.redis, request_path=ws_path)
+    finally:
+        TenantRequestContext.clear()
     return auth, subprotocol
 
 
@@ -125,8 +150,11 @@ async def _authenticate(
     allow_frozen_platform: bool = False,
     allow_frozen_self_info: bool = False,
     request_path: str = "",
+    allow_expired_access: bool = False,
 ) -> AuthSchema:
     """核心认证逻辑（HTTP 与 WebSocket 共享）"""
+    from app.common import error_codes
+
     # 每次认证先清空租户上下文：TestClient 复用线程/后台任务防串号
     TenantRequestContext.clear()
     if not token:
@@ -138,8 +166,8 @@ async def _authenticate(
         if not token:
             raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
 
-    # 滑动模式下跳过 JWT exp 校验，由 Redis session TTL 决定实际有效期
-    payload = decode_access_token(token, verify_exp=not settings.TOKEN_SLIDING_EXPIRE)
+    # S-05：默认强制校验 Access JWT exp（仅登出端点允许超 2h Access Token 正常退出）
+    payload = decode_access_token(token, verify_exp=not allow_expired_access)
     if not payload or payload.is_refresh:
         raise CustomException(msg="非法凭证", code=RET.INVALID_CREDENTIALS.code)
 
@@ -147,8 +175,9 @@ async def _authenticate(
     if not session_id:
         raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
 
+    crud = RedisCURD(redis)
     session_key = f"{RedisInitKeyConfig.USER_SESSION.key}:{session_id}"
-    raw = await RedisCURD(redis).get(session_key)
+    raw = await crud.get(session_key)
     if not raw:
         raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
     user_info = json.loads(raw)
@@ -157,15 +186,27 @@ async def _authenticate(
     if not user_info.get("session_id"):
         raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
 
+    # S-05：核验 ACCESS_TOKEN:{session_id} 存在且与当前令牌一致，阻断轮换后旧 Access Token 继续使用
+    # （仅登出端点在真实 Redis 中 2h ACCESS_TOKEN 已自然过期但 USER_SESSION 存活时允许继续退出）
+    access_key = f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}"
+    stored_access = await crud.get(access_key)
+    if isinstance(stored_access, bytes):
+        stored_access = stored_access.decode()
+    if stored_access is None:
+        if not allow_expired_access:
+            raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
+    elif stored_access != token:
+        raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
+
     # 滑动过期续期：以 USER_SESSION 为存活判据与续期主体，且受绝对上限约束；
     # 续期窗口/绝对上限取会话签发时固化的按端配置（评审 T-04），存量会话回退全局配置
     if settings.TOKEN_SLIDING_EXPIRE:
-        crud = RedisCURD(redis)
         refresh_ttl = int(user_info.get("refresh_ttl") or settings.REFRESH_TOKEN_EXPIRE_SECONDS)
         max_lifetime = int(user_info.get("max_lifetime") or settings.SESSION_MAX_LIFETIME_SECONDS)
         # 绝对上限每次请求都校验：滑动续期只能延长空闲窗口，绝不能延长总存活时间
         created_at = user_info.get("created_at")
         expired = False
+        remaining = refresh_ttl
         if created_at:
             try:
                 age = (datetime.now(UTC) - datetime.fromisoformat(str(created_at))).total_seconds()
@@ -173,6 +214,7 @@ async def _authenticate(
                 expired = True
             else:
                 expired = age >= max_lifetime
+                remaining = max(1, int(max_lifetime - age))
         else:
             # 存量会话无 created_at：补写当前时间作为兜底起点，不误杀在线用户
             user_info["created_at"] = datetime.now(UTC).isoformat()
@@ -184,21 +226,18 @@ async def _authenticate(
         if expired:
             await crud.delete(
                 session_key,
-                f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}",
+                access_key,
                 f"{RedisInitKeyConfig.REFRESH_TOKEN.key}:{session_id}",
             )
             raise CustomException(msg="会话超过最大存活时长，请重新登录", code=RET.UNAUTHORIZED.code)
         session_ttl = await crud.ttl(key=session_key)
+        target_ttl = min(refresh_ttl, remaining)
         if session_ttl == -1:
             # 历史数据无 TTL：补设兜底过期，防止永不过期的会话
-            await crud.expire(key=session_key, expire=refresh_ttl)
+            await crud.expire(key=session_key, expire=target_ttl)
         elif 0 < session_ttl < refresh_ttl // 2:
-            # 续期必须落在存活判据（USER_SESSION）上，否则续期无效、判据形同虚设
-            await crud.expire(key=session_key, expire=refresh_ttl)
-            await crud.expire(
-                key=f"{RedisInitKeyConfig.REFRESH_TOKEN.key}:{session_id}",
-                expire=refresh_ttl,
-            )
+            # 仅续期 USER_SESSION，Refresh JWT 的延长统一在 /token/refresh 轮换重签中完成
+            await crud.expire(key=session_key, expire=target_ttl)
 
     username = user_info.get("user_name")
     if not username:
@@ -209,7 +248,7 @@ async def _authenticate(
 
     if user_status == 1:
         await _purge_session(redis, session_id)
-        raise CustomException(msg="用户已被停用", code=RET.UNAUTHORIZED.code)
+        raise CustomException(msg="用户已被停用", code=RET.UNAUTHORIZED.code, error_code=error_codes.USER_DISABLED)
 
     if not user_id:
         raise CustomException(msg="认证已失效", code=RET.UNAUTHORIZED.code)
@@ -231,25 +270,21 @@ async def _authenticate(
     # H-02：实时校验用户启用状态（sys_user 0=启用 1=停用），快照 user_status 可能滞后
     if user_obj.status != 0:
         await _purge_session(redis, session_id)
-        raise CustomException(msg="用户已被停用", code=RET.UNAUTHORIZED.code)
+        raise CustomException(msg="用户已被停用", code=RET.UNAUTHORIZED.code, error_code=error_codes.USER_DISABLED)
 
-    # 首次登录/受控重置后强制改密（评审 T-03/T-04）：改密、登出、自查与刷新外的请求一律 403。
-    # request_path 为空（WebSocket 等内部调用）不拦截；改密接口本身必须可达，否则死锁。
-    if user_obj.pwd_must_change and request_path:
-        from app.common import error_codes
-
-        allowed_suffixes = (
-            "/system/user/password/change",
-            "/system/auth/logout",
-            "/system/auth/token/refresh",
-            "/system/user/current/info",
+    # 首次登录/受控重置后强制改密（评审 T-03/T-04 + S-05）：改密、登出、自查与刷新外的请求（含 WebSocket）一律 403。
+    allowed_suffixes = (
+        "/system/user/password/change",
+        "/system/auth/logout",
+        "/system/auth/token/refresh",
+        "/system/user/current/info",
+    )
+    if user_obj.pwd_must_change and (not request_path or not request_path.endswith(allowed_suffixes)):
+        raise CustomException(
+            msg="首次登录或密码已被重置，请先修改密码后再操作",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PASSWORD_MUST_CHANGE,
         )
-        if not request_path.endswith(allowed_suffixes):
-            raise CustomException(
-                msg="首次登录或密码已被重置，请先修改密码后再操作",
-                code=RET.FORBIDDEN.code,
-                error_code=error_codes.PASSWORD_MUST_CHANGE,
-            )
 
     # ADR-001：经有效租户成员（status=0）解析 tenant_id + member_id；X-Tenant-Id 仅作选择
     from app.modules.platform.enterprise.model import EnterpriseModel  # 延迟导入：core 导入期不依赖业务层
@@ -319,26 +354,29 @@ async def _authenticate(
             and not (allow_frozen_self_info and selected_tenant_id is None and platform_privileged)
         ):
             await _purge_session(redis, session_id)
-            raise CustomException(msg="企业租户已被冻结", code=RET.UNAUTHORIZED.code)
+            raise CustomException(msg="企业租户已被冻结", code=RET.UNAUTHORIZED.code, error_code=error_codes.ENTERPRISE_FROZEN)
 
     user = CoreUserSchema.model_validate(user_obj)
     user.tenant_id = tenant_id
 
-    # 认证末尾注入请求级租户上下文（会话快照含代管/只读标记时透传，平台二期 P-PC-03 预留）
-    TenantRequestContext.set(
-        TenantRequestContext(
-            tenant_id=tenant_id,
-            member_id=member_id,
-            is_impersonated=bool(user_info.get("is_impersonated", False)),
-            impersonator_id=user_info.get("impersonator_id"),
-            read_only=bool(user_info.get("read_only", False)),
+    # B-04：平台域与系统域路由不注入租户上下文，防止平台全库 ORM 操作被租户钩子误过滤
+    is_platform_or_system = request_path.startswith(("/platform/", "/api/v1/platform/", "/system/", "/api/v1/system/"))
+    if not is_platform_or_system:
+        TenantRequestContext.set(
+            TenantRequestContext(
+                tenant_id=tenant_id,
+                member_id=member_id,
+                is_impersonated=bool(user_info.get("is_impersonated", False)),
+                impersonator_id=user_info.get("impersonator_id"),
+                read_only=bool(user_info.get("read_only", False)),
+            )
         )
-    )
 
     return AuthSchema(
         user=user,
         permissions=user_info.get("permissions", []),
         menu_ids=user_info.get("menu_ids", []),
+        session_id=session_id,
     )
 
 

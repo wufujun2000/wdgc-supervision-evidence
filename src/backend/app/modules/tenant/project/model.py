@@ -5,7 +5,9 @@ SP（专监）必须绑定危大类别集合，SZ（总监）覆盖项目全部�
 任命停用保留历史，不改写历史证据中的当时角色与归属。
 """
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from datetime import date
+
+from sqlalchemy import Date, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.base_model import TenantModelMixin, UserMixin
@@ -13,7 +15,7 @@ from app.modules.tenant.member.model import BizTenantMemberModel
 
 
 class BizProjectModel(TenantModelMixin, UserMixin):
-    """租户项目主体（一期只含身份字段，业务字段随新契约后续扩展）。"""
+    """租户项目主体（DEC-005 补齐备案号、实开/实竣日期与四态生命周期）。"""
 
     __tablename__: str = "biz_project"
     __table_args__ = (
@@ -23,7 +25,16 @@ class BizProjectModel(TenantModelMixin, UserMixin):
 
     project_code: Mapped[str] = mapped_column(String(32), index=True, nullable=False, comment="项目编码")
     name: Mapped[str] = mapped_column(String(128), nullable=False, comment="项目名称")
-    status: Mapped[int] = mapped_column(Integer, default=0, nullable=False, comment="项目状态(0:正常 1:停用)")
+    status: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False, comment="项目状态(0:在监 1:已停工 2:筹备中 3:已竣工[不可逆])"
+    )
+    project_record_no: Mapped[str | None] = mapped_column(
+        String(64), default=None, nullable=True, comment="施工/工程备案号"
+    )
+    actual_start_date: Mapped[date | None] = mapped_column(Date, default=None, nullable=True, comment="实际开工日期")
+    actual_completion_date: Mapped[date | None] = mapped_column(
+        Date, default=None, nullable=True, comment="实际竣工日期"
+    )
     description: Mapped[str | None] = mapped_column(Text, default=None, nullable=True, comment="项目描述")
 
 

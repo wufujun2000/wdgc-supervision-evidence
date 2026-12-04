@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from evidence_contract import CATEGORY_BY_VOLUME, STAGE_CODES, CaptureMode, is_valid_node_code
+from evidence_contract import CATEGORY_BY_VOLUME, STAGE_CODES, CaptureMode, DutyRole, is_valid_node_code
 
 
 class BaselineVersionCreateSchema(BaseModel):
@@ -25,6 +25,7 @@ class StandardNodeRowSchema(BaseModel):
     category_code: str = Field(min_length=2, max_length=2, description="危大类编码 01~11")
     stage_code: str = Field(min_length=2, max_length=2, description="施工阶段编码 01/02/03")
     capture_mode: CaptureMode = Field(description="采集形态 V/P（后台手标）")
+    min_duty_role: DutyRole | None = Field(default=None, description="最低履职角色 SA/SP/SZ（后台手标，可空）")
     process_name: str = Field(min_length=1, max_length=255, description="工序/节点名称")
     risk_desc: str | None = None
     supervision_duty: str | None = None
@@ -93,5 +94,6 @@ class StandardNodeOutSchema(BaseModel):
     category_code: str
     stage_code: str
     capture_mode: str
+    min_duty_role: str | None = None
     process_name: str
     status: int

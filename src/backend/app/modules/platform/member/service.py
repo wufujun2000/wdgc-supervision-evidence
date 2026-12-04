@@ -15,6 +15,7 @@ DEC-002 跨企业流转闭环（本模块为唯一实现点，四类入口共用
 """
 
 import json
+import uuid
 
 from redis.asyncio.client import Redis
 from sqlalchemy import select
@@ -27,6 +28,7 @@ from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.redis_crud import RedisCURD
+from app.core.tenant_context import cleared_tenant_context
 from app.modules.platform.enterprise.crud import EnterpriseCRUD
 from app.modules.system.user.crud import UserCRUD
 from app.modules.system.user.model import UserModel
@@ -100,6 +102,47 @@ async def lock_user_row(db: AsyncSession, user_id: int):
     return row.mappings().first()
 
 
+_PLATFORM_ROLE_CODES = ("SUPER_ADMIN", "SUPERADMIN", "ADMIN", "SYSADMIN")
+
+
+async def ensure_not_platform_account(db: AsyncSession, user_id: int, *, is_superuser: bool | None = None) -> None:
+    """B-04：严禁将平台账号（SUPERADMIN / SYSADMIN 或持有 module_platform:* 菜单角色）绑入任何企业成员。"""
+    from sqlalchemy import text
+
+    if is_superuser is None:
+        row = (
+            await db.execute(text("SELECT is_superuser FROM sys_user WHERE id = :uid"), {"uid": user_id})
+        ).mappings().first()
+        is_superuser = bool(row and row["is_superuser"])
+    if is_superuser:
+        raise CustomException(
+            msg="平台超管/系统管理员账号禁止加入租户成员",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+        )
+    has_platform_role = (
+        await db.execute(
+            text(
+                "SELECT r.id FROM sys_role r"
+                " JOIN sys_user_roles ur ON ur.role_id = r.id"
+                " LEFT JOIN sys_role_menus rm ON rm.role_id = r.id"
+                " LEFT JOIN sys_menu m ON m.id = rm.menu_id AND m.is_deleted = FALSE"
+                " WHERE ur.user_id = :uid AND r.status = 0 AND r.is_deleted = FALSE"
+                " AND (r.code IN ('SUPER_ADMIN', 'SUPERADMIN', 'ADMIN', 'SYSADMIN')"
+                "      OR m.permission LIKE 'module_platform:%')"
+                " LIMIT 1"
+            ),
+            {"uid": user_id},
+        )
+    ).scalars().first()
+    if has_platform_role is not None:
+        raise CustomException(
+            msg="平台系统管理员/运维账号禁止加入租户成员（平台域与租户域严格隔离）",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+        )
+
+
 async def ensure_single_active_membership(db: AsyncSession, user_id: int) -> None:
     """在职单企业唯一校验（DEC-002 四入口共用）：账号行锁＋锁后当前读复查。
 
@@ -132,7 +175,8 @@ async def ensure_single_active_membership(db: AsyncSession, user_id: int) -> Non
 async def flush_or_conflict(db: AsyncSession) -> None:
     """flush 并把在职单企业守卫唯一约束冲突翻译为稳定 409（数据库兜底路径）。"""
     try:
-        await db.flush()
+        async with db.begin_nested():
+            await db.flush()
     except IntegrityError as exc:
         if "uq_biz_tenant_member_active_user_guard" in str(exc):
             raise CustomException(
@@ -336,8 +380,30 @@ async def disable_member_core(
     return target_user_id, True
 
 
+async def generate_tenant_emp_no(db: AsyncSession, tenant_id: int) -> str:
+    """生成企业内唯一工号（EMP-{8HEX}），查重包含历史已停用/软删记录，严禁复用他人历史工号。"""
+    from sqlalchemy import text
+
+    for _ in range(32):
+        candidate = f"EMP-{uuid.uuid4().hex[:8].upper()}"
+        exists = (
+            await db.execute(
+                text("SELECT id FROM biz_tenant_member WHERE tenant_id = :tid AND emp_no = :emp_no LIMIT 1"),
+                {"tid": tenant_id, "emp_no": candidate},
+            )
+        ).first()
+        if not exists:
+            return candidate
+    raise CustomException(msg="自动生成企业工号失败，请重试", code=RET.ERROR.code)
+
+
 async def purge_user_sessions(redis: Redis, user_ids: set[int]) -> int:
     """清退指定账号的全部会话（USER_SESSION/ACCESS/REFRESH 三键）。"""
+    return await purge_user_sessions_by_client(redis, user_ids, client=None)
+
+
+async def purge_user_sessions_by_client(redis: Redis, user_ids: set[int], *, client: str | None = None) -> int:
+    """按端型（或全端 client=None）清退指定账号会话（USER_SESSION/ACCESS/REFRESH 三键）。"""
     if not user_ids:
         return 0
     crud = RedisCURD(redis)
@@ -353,6 +419,8 @@ async def purge_user_sessions(redis: Redis, user_ids: set[int]) -> int:
         except (TypeError, ValueError):
             continue
         if not isinstance(session_info, dict) or session_info.get("user_id") not in user_ids:
+            continue
+        if client is not None and session_info.get("client") != client:
             continue
         session_id = key_str.rsplit(":", 1)[-1]
         await crud.delete(
@@ -373,6 +441,8 @@ async def execute_owner_transfer(
     operator_user_id: int | None,
     source: str,
     reason: str,
+    defer_session_purge: bool = False,
+    purge_user_ids_out: set[int] | None = None,
 ) -> OwnerTransferOutSchema:
     """原子所有权移交（平台/租户共用；调用方负责发起方权限与冻结规则校验）。"""
     if source not in ("platform", "tenant"):
@@ -384,8 +454,7 @@ async def execute_owner_transfer(
     target = await lock_member_for_update(db, target_member_id)
     if not target or target["is_deleted"] or target["user_deleted"]:
         raise CustomException(msg="目标成员不存在", code=RET.NOT_FOUND.code)
-    if target["user_superuser"]:
-        raise CustomException(msg="超级管理员账号禁止成为企业拥有者", code=RET.FORBIDDEN.code)
+    await ensure_not_platform_account(db, target["user_id"], is_superuser=bool(target["user_superuser"]))
     if target["tenant_id"] != tenant_id:
         raise CustomException(msg="目标必须是本租户的有效成员，禁止跨租户移交", code=RET.FORBIDDEN.code)
     if target["status"] != 0 or target["user_status"] != 0:
@@ -461,8 +530,13 @@ async def execute_owner_transfer(
         ).scalar_one_or_none()
         if old_user_id is not None:
             user_ids.add(old_user_id)
-    purged = await purge_user_sessions(redis, user_ids)
-    logger.info("所有权移交完成: tenant={}, from={}, to={}, 清退会话数={}", tenant_id, from_member_id, target_member_id, purged)
+    if purge_user_ids_out is not None:
+        purge_user_ids_out.update(user_ids)
+    if not defer_session_purge:
+        purged = await purge_user_sessions(redis, user_ids)
+        logger.info("所有权移交完成: tenant={}, from={}, to={}, 清退会话数={}", tenant_id, from_member_id, target_member_id, purged)
+    else:
+        logger.info("所有权移交事务写入完成（待提交后清退会话）: tenant={}, from={}, to={}", tenant_id, from_member_id, target_member_id)
     return OwnerTransferOutSchema(tenant_id=tenant_id, from_member_id=from_member_id, to_member_id=target_member_id, version=new_version)
 
 
@@ -590,13 +664,8 @@ class MemberService:
 
     async def list_by_tenant(self, tenant_id: int) -> list[MemberOutSchema]:
         self._require_member_read_permission()
-        await EnterpriseCRUD(self.auth, self.db).get_or_404(id=tenant_id, msg="企业租户不存在")
-        # M-04：平台域跨租户读取不受操作者所属租户的 ORM 钩子过滤，临时清除上下文
-        from app.core.tenant_context import TenantRequestContext
-
-        saved = TenantRequestContext.get()
-        TenantRequestContext.clear()
-        try:
+        with cleared_tenant_context():
+            await EnterpriseCRUD(self.auth, self.db).get_or_404(id=tenant_id, msg="企业租户不存在")
             members = await MemberCRUD(self.auth, self.db).get_list(search={"tenant_id": tenant_id}, preload=["user"])
             owner = await get_current_owner_row(self.db, tenant_id)
             admin_member_ids = set(
@@ -620,9 +689,6 @@ class MemberService:
                 out.is_admin = member.id in admin_member_ids
                 result.append(out)
             return result
-        finally:
-            if saved is not None:
-                TenantRequestContext.set(saved)
 
     async def bind(self, tenant_id: int, data: MemberBindSchema, redis: Redis) -> MemberOutSchema:
         """平台补绑成员（DEC-002 入口②，含 T-07 正常企业受控兜底）：必填原因＋在职单企业校验＋审计。
@@ -631,51 +697,66 @@ class MemberService:
         冻结企业禁止普通补绑（走「补设拥有者并解冻」原子入口）。
         """
         self._require_superadmin()
-        enterprise = await EnterpriseCRUD(self.auth, self.db).get_or_404(id=tenant_id, msg="企业租户不存在")
-        if enterprise.status != 1:
-            raise CustomException(msg="企业租户已被冻结，禁止绑定用户", code=RET.FORBIDDEN.code)
-        user = await UserCRUD(self.auth, self.db).get(id=data.user_id)
-        if not user:
-            raise CustomException(msg="绑定用户不存在", code=RET.NOT_FOUND.code)
-        if user.is_superuser:
-            raise CustomException(msg="超级管理员账号禁止加入租户成员（超管走平台域）", code=RET.FORBIDDEN.code)
-        if user.status != 0:
-            raise CustomException(msg="绑定账号已停用，不能加入租户成员", code=RET.FORBIDDEN.code)
-        # 锁序：账号行锁＋锁后复查在职单企业唯一（并发绑定仅一成）
-        await ensure_single_active_membership(self.db, data.user_id)
-        if await MemberCRUD(self.auth, self.db).get(tenant_id=tenant_id, user_id=data.user_id):
-            raise CustomException(msg="该账号已是本租户成员", code=RET.CONFLICT.code)
+        purge_ids: set[int] = set()
+        with cleared_tenant_context():
+            enterprise = await EnterpriseCRUD(self.auth, self.db).get_or_404(id=tenant_id, msg="企业租户不存在")
+            if enterprise.status != 1:
+                raise CustomException(msg="企业租户已被冻结，禁止绑定用户", code=RET.FORBIDDEN.code)
+            user = await UserCRUD(self.auth, self.db).get(id=data.user_id)
+            if not user:
+                raise CustomException(msg="绑定用户不存在", code=RET.NOT_FOUND.code)
+            await ensure_not_platform_account(self.db, user.id, is_superuser=user.is_superuser)
+            if user.status != 0:
+                raise CustomException(msg="绑定账号已停用，不能加入租户成员", code=RET.FORBIDDEN.code)
+            # 锁序：账号行锁＋锁后复查在职单企业唯一（并发绑定仅一成）
+            await ensure_single_active_membership(self.db, data.user_id)
+            if await MemberCRUD(self.auth, self.db).get(tenant_id=tenant_id, user_id=data.user_id):
+                raise CustomException(msg="该账号已是本租户成员", code=RET.CONFLICT.code)
 
-        member = await MemberCRUD(self.auth, self.db).create(
-            data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": data.emp_no, "status": 0}
-        )
-        await flush_or_conflict(self.db)
-        if not await get_current_owner_row(self.db, tenant_id):
-            await execute_owner_transfer(
+            emp_no = await generate_tenant_emp_no(self.db, tenant_id)
+            try:
+                async with self.db.begin_nested():
+                    member = await MemberCRUD(self.auth, self.db).create(
+                        data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": emp_no, "status": 0}
+                    )
+            except IntegrityError as exc:
+                if "uq_biz_tenant_member_active_user_guard" in str(exc):
+                    raise CustomException(
+                        msg=SINGLE_ACTIVE_CONFLICT_MSG,
+                        code=RET.CONFLICT.code,
+                        error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
+                    ) from exc
+                raise
+            if not await get_current_owner_row(self.db, tenant_id):
+                await execute_owner_transfer(
+                    self.db,
+                    redis,
+                    tenant_id=tenant_id,
+                    target_member_id=member.id,
+                    operator_user_id=self.auth.user.id,
+                    source="platform",
+                    reason="平台补设企业拥有者",
+                    defer_session_purge=True,
+                    purge_user_ids_out=purge_ids,
+                )
+            await write_identity_audit(
                 self.db,
-                redis,
-                tenant_id=tenant_id,
-                target_member_id=member.id,
-                operator_user_id=self.auth.user.id,
+                event_type="member_bind",
                 source="platform",
-                reason="平台补设企业拥有者",
+                operator_user_id=self.auth.user.id,
+                tenant_id=tenant_id,
+                member_id=member.id,
+                user_id=data.user_id,
+                reason=data.reason,
             )
-        await write_identity_audit(
-            self.db,
-            event_type="member_bind",
-            source="platform",
-            operator_user_id=self.auth.user.id,
-            tenant_id=tenant_id,
-            member_id=member.id,
-            user_id=data.user_id,
-            reason=data.reason,
-        )
-        owner = await get_current_owner_row(self.db, tenant_id)
-        out = MemberOutSchema.model_validate(member)
-        out.username = user.username
-        out.name = user.name
-        out.is_owner = bool(owner and owner.member_id == member.id)
-        await self.db.commit()
+            owner = await get_current_owner_row(self.db, tenant_id)
+            out = MemberOutSchema.model_validate(member)
+            out.username = user.username
+            out.name = user.name
+            out.is_owner = bool(owner and owner.member_id == member.id)
+            await self.db.commit()
+        if purge_ids:
+            await purge_user_sessions(redis, purge_ids)
         return out
 
     async def disable(self, member_id: int, redis: Redis, reason: str | None = None) -> None:
@@ -703,30 +784,31 @@ class MemberService:
         Owner/Admin/权限/历史项目任命（停用当下已剥离，复职不重建）；必填原因并审计。
         """
         self._require_superadmin()
-        # 锁序：先无锁探测取 user_id → 账号行锁 → 成员行锁（全局锁序）
-        peek = (
-            await self.db.execute(
-                select(BizTenantMemberModel.id, BizTenantMemberModel.user_id, BizTenantMemberModel.tenant_id).where(
-                    BizTenantMemberModel.id == member_id, BizTenantMemberModel.is_deleted == False  # noqa: E712
+        with cleared_tenant_context():
+            # 锁序：先无锁探测取 user_id → 账号行锁 → 成员行锁（全局锁序）
+            peek = (
+                await self.db.execute(
+                    select(BizTenantMemberModel.id, BizTenantMemberModel.user_id, BizTenantMemberModel.tenant_id).where(
+                        BizTenantMemberModel.id == member_id, BizTenantMemberModel.is_deleted == False  # noqa: E712
+                    )
                 )
-            )
-        ).mappings().first()
-        if not peek:
-            raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
-        await lock_user_row(self.db, peek["user_id"])
-        member = await lock_member_for_update(self.db, member_id)
-        if not member or member["is_deleted"]:
-            raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
-        enterprise = await get_enterprise_status_row(self.db, member["tenant_id"])
-        if not enterprise or enterprise["status"] != 1:
-            raise CustomException(
-                msg="企业未处于启用状态，冻结企业请使用「补设拥有者并解冻」或先解冻",
-                code=RET.CONFLICT.code,
-                error_code=error_codes.ENTERPRISE_NOT_ACTIVE,
-            )
-        out = await self._reinstate_locked(member=member, source="platform", reason=reason)
-        await self.db.commit()
-        return out
+            ).mappings().first()
+            if not peek:
+                raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
+            await lock_user_row(self.db, peek["user_id"])
+            member = await lock_member_for_update(self.db, member_id)
+            if not member or member["is_deleted"]:
+                raise CustomException(msg="成员不存在", code=RET.NOT_FOUND.code)
+            enterprise = await get_enterprise_status_row(self.db, member["tenant_id"])
+            if not enterprise or enterprise["status"] != 1:
+                raise CustomException(
+                    msg="企业未处于启用状态，冻结企业请使用「补设拥有者并解冻」或先解冻",
+                    code=RET.CONFLICT.code,
+                    error_code=error_codes.ENTERPRISE_NOT_ACTIVE,
+                )
+            out = await self._reinstate_locked(member=member, source="platform", reason=reason)
+            await self.db.commit()
+            return out
 
     async def _reinstate_locked(self, *, member, source: str, reason: str | None) -> MemberOutSchema:
         """复职共用核心（成员行锁已持有）：幂等；单企业校验；仅恢复普通成员＋审计。"""
@@ -734,8 +816,7 @@ class MemberService:
 
         tenant_id = member["tenant_id"]
         member_id = member["id"]
-        if member["user_superuser"]:
-            raise CustomException(msg="超级管理员账号禁止加入租户成员", code=RET.FORBIDDEN.code)
+        await ensure_not_platform_account(self.db, member["user_id"], is_superuser=bool(member["user_superuser"]))
         if member["user_deleted"] or member["user_status"] != 0:
             raise CustomException(msg="绑定账号已停用，不能复职", code=RET.FORBIDDEN.code)
         changed = False
@@ -796,119 +877,149 @@ class MemberService:
         from sqlalchemy import text
 
         self._require_superadmin()
-        # 锁序：账号行 → 成员行 → 企业行 → Owner（与 disable_member_core 一致）
-        user = await lock_user_row(self.db, data.user_id)
-        if not user or user["is_deleted"]:
-            raise CustomException(msg="绑定用户不存在", code=RET.NOT_FOUND.code)
-        if user["is_superuser"]:
-            raise CustomException(msg="超级管理员账号禁止加入租户成员（超管走平台域）", code=RET.FORBIDDEN.code)
-        if user["status"] != 0:
-            raise CustomException(msg="绑定账号已停用，不能成为企业拥有者", code=RET.FORBIDDEN.code)
+        purge_ids: set[int] = set()
+        with cleared_tenant_context():
+            # 锁序：账号行 → 成员行 → 企业行 → Owner（与 disable_member_core 一致）
+            user = await lock_user_row(self.db, data.user_id)
+            if not user or user["is_deleted"]:
+                raise CustomException(msg="绑定用户不存在", code=RET.NOT_FOUND.code)
+            await ensure_not_platform_account(self.db, user["id"], is_superuser=bool(user["is_superuser"]))
+            if user["status"] != 0:
+                raise CustomException(msg="绑定账号已停用，不能成为企业拥有者", code=RET.FORBIDDEN.code)
 
-        existing = (
-            await self.db.execute(
-                text(
-                    "SELECT id, status FROM biz_tenant_member"
-                    f" WHERE tenant_id = :tid AND user_id = :uid AND is_deleted = FALSE{for_update_suffix(self.db)}"
-                ),
-                {"tid": tenant_id, "uid": data.user_id},
-            )
-        ).mappings().first()
-        if existing:
-            await lock_member_for_update(self.db, existing["id"], tenant_id)
-        enterprise = await get_enterprise_status_row(self.db, tenant_id, for_update=True)
-        if not enterprise:
-            raise CustomException(msg="企业租户不存在", code=RET.NOT_FOUND.code)
-        owner = await get_current_owner_row(self.db, tenant_id, for_update=True)
-        if enterprise["status"] == 1:
-            if owner and existing and owner["member_id"] == existing["id"]:
-                out = MemberOutSchema.model_validate(await MemberCRUD(self.auth, self.db).get(id=existing["id"]))
-                out.username, out.name, out.is_owner = user["username"], user["name"], True
-                return out
-            raise CustomException(
-                msg="企业处于启用状态且已有拥有者，无需补设",
-                code=RET.CONFLICT.code,
-                error_code=error_codes.ENTERPRISE_NOT_FROZEN,
-            )
-        if owner:
-            raise CustomException(
-                msg="企业已有有效拥有者，请直接解冻",
-                code=RET.CONFLICT.code,
-                error_code=error_codes.OWNER_ALREADY_EXISTS,
-            )
+            existing = (
+                await self.db.execute(
+                    text(
+                        "SELECT id, status, emp_no FROM biz_tenant_member"
+                        f" WHERE tenant_id = :tid AND user_id = :uid AND is_deleted = FALSE{for_update_suffix(self.db)}"
+                    ),
+                    {"tid": tenant_id, "uid": data.user_id},
+                )
+            ).mappings().first()
+            if existing:
+                await lock_member_for_update(self.db, existing["id"], tenant_id)
+            enterprise = await get_enterprise_status_row(self.db, tenant_id, for_update=True)
+            if not enterprise:
+                raise CustomException(msg="企业租户不存在", code=RET.NOT_FOUND.code)
+            owner = await get_current_owner_row(self.db, tenant_id, for_update=True)
+            if enterprise["status"] == 1:
+                if owner and existing and owner["member_id"] == existing["id"]:
+                    out = MemberOutSchema.model_validate(await MemberCRUD(self.auth, self.db).get(id=existing["id"]))
+                    out.username, out.name, out.is_owner = user["username"], user["name"], True
+                    return out
+                raise CustomException(
+                    msg="企业处于启用状态且已有拥有者，无需补设",
+                    code=RET.CONFLICT.code,
+                    error_code=error_codes.ENTERPRISE_NOT_FROZEN,
+                )
+            if owner:
+                raise CustomException(
+                    msg="企业已有有效拥有者，请直接解冻",
+                    code=RET.CONFLICT.code,
+                    error_code=error_codes.OWNER_ALREADY_EXISTS,
+                )
 
-        # 在职单企业校验（账号行锁已持有，锁后当前读复查）
-        conflict = (
-            await self.db.execute(
-                text(
-                    "SELECT m.id FROM biz_tenant_member m"
-                    " WHERE m.user_id = :uid AND m.status = 0 AND m.is_deleted = FALSE"
-                    f" LIMIT 1{for_update_suffix(self.db)}"
-                ),
-                {"uid": data.user_id},
-            )
-        ).mappings().first()
-        if conflict:
-            raise CustomException(
-                msg=SINGLE_ACTIVE_CONFLICT_MSG,
-                code=RET.CONFLICT.code,
-                error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
-            )
+            # 在职单企业校验（账号行锁已持有，锁后当前读复查）
+            conflict = (
+                await self.db.execute(
+                    text(
+                        "SELECT m.id FROM biz_tenant_member m"
+                        " WHERE m.user_id = :uid AND m.status = 0 AND m.is_deleted = FALSE"
+                        f" LIMIT 1{for_update_suffix(self.db)}"
+                    ),
+                    {"uid": data.user_id},
+                )
+            ).mappings().first()
+            if conflict:
+                raise CustomException(
+                    msg=SINGLE_ACTIVE_CONFLICT_MSG,
+                    code=RET.CONFLICT.code,
+                    error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
+                )
 
-        if existing:
-            member_id = existing["id"]
-            if existing["status"] != 0:
-                await revoke_member_current_grants(self.db, tenant_id=tenant_id, member_id=member_id)
-                await self.db.execute(text("UPDATE biz_tenant_member SET status = 0 WHERE id = :id"), {"id": member_id})
-        else:
-            member = await MemberCRUD(self.auth, self.db).create(
-                data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": data.emp_no, "status": 0}
-            )
-            member_id = member.id
-        await flush_or_conflict(self.db)
+            if existing:
+                member_id = existing["id"]
+                if not existing["emp_no"]:
+                    backfill_emp_no = await generate_tenant_emp_no(self.db, tenant_id)
+                    await self.db.execute(
+                        text("UPDATE biz_tenant_member SET emp_no = :emp_no WHERE id = :id"),
+                        {"emp_no": backfill_emp_no, "id": member_id},
+                    )
+                if existing["status"] != 0:
+                    await revoke_member_current_grants(self.db, tenant_id=tenant_id, member_id=member_id)
+                    await self.db.execute(text("UPDATE biz_tenant_member SET status = 0 WHERE id = :id"), {"id": member_id})
+            else:
+                emp_no = await generate_tenant_emp_no(self.db, tenant_id)
+                try:
+                    async with self.db.begin_nested():
+                        member = await MemberCRUD(self.auth, self.db).create(
+                            data={"tenant_id": tenant_id, "user_id": data.user_id, "emp_no": emp_no, "status": 0}
+                        )
+                        member_id = member.id
+                except IntegrityError as exc:
+                    if "uq_biz_tenant_member_active_user_guard" in str(exc):
+                        raise CustomException(
+                            msg=SINGLE_ACTIVE_CONFLICT_MSG,
+                            code=RET.CONFLICT.code,
+                            error_code=error_codes.SINGLE_ACTIVE_ENTERPRISE_CONFLICT,
+                        ) from exc
+                    raise
 
-        transfer = await execute_owner_transfer(
-            self.db,
-            redis,
-            tenant_id=tenant_id,
-            target_member_id=member_id,
-            operator_user_id=self.auth.user.id,
-            source="platform",
-            reason=f"补设拥有者并解冻：{data.reason}",
-        )
-        await self.db.execute(text("UPDATE plat_enterprise SET status = 1 WHERE id = :tid AND status = 0"), {"tid": tenant_id})
-        await write_identity_audit(
-            self.db,
-            event_type="owner_reinstate_unfreeze",
-            source="platform",
-            operator_user_id=self.auth.user.id,
-            tenant_id=tenant_id,
-            member_id=member_id,
-            user_id=data.user_id,
-            reason=data.reason,
-            detail={"owner_version": transfer.version},
-        )
-        out = MemberOutSchema.model_validate(await MemberCRUD(self.auth, self.db).get(id=member_id))
-        out.username, out.name = user["username"], user["name"]
-        out.is_owner = True
-        await self.db.commit()
+            transfer = await execute_owner_transfer(
+                self.db,
+                redis,
+                tenant_id=tenant_id,
+                target_member_id=member_id,
+                operator_user_id=self.auth.user.id,
+                source="platform",
+                reason=f"补设拥有者并解冻：{data.reason}",
+                defer_session_purge=True,
+                purge_user_ids_out=purge_ids,
+            )
+            await self.db.execute(text("UPDATE plat_enterprise SET status = 1 WHERE id = :tid AND status = 0"), {"tid": tenant_id})
+            await write_identity_audit(
+                self.db,
+                event_type="owner_reinstate_unfreeze",
+                source="platform",
+                operator_user_id=self.auth.user.id,
+                tenant_id=tenant_id,
+                member_id=member_id,
+                user_id=data.user_id,
+                reason=data.reason,
+                detail={"owner_version": transfer.version},
+            )
+            row = await MemberCRUD(self.auth, self.db).get(id=member_id)
+            if existing and row is not None:
+                await self.db.refresh(row)
+            out = MemberOutSchema.model_validate(row)
+            out.username, out.name = user["username"], user["name"]
+            out.is_owner = True
+            await self.db.commit()
+        if purge_ids:
+            await purge_user_sessions(redis, purge_ids)
         return out
 
     async def transfer(self, tenant_id: int, target_member_id: int, reason: str, redis: Redis) -> OwnerTransferOutSchema:
         """平台侧移交：冻结期间仍保留处置能力；操作人不因此成为 Owner。"""
+        purge_ids: set[int] = set()
         try:
-            self._require_transfer_permission()
-            await EnterpriseCRUD(self.auth, self.db).get_or_404(id=tenant_id, msg="企业租户不存在")
-            result = await execute_owner_transfer(
-                self.db,
-                redis,
-                tenant_id=tenant_id,
-                target_member_id=target_member_id,
-                operator_user_id=self.auth.user.id,
-                source="platform",
-                reason=reason,
-            )
-            await self.db.commit()
+            with cleared_tenant_context():
+                self._require_transfer_permission()
+                await EnterpriseCRUD(self.auth, self.db).get_or_404(id=tenant_id, msg="企业租户不存在")
+                result = await execute_owner_transfer(
+                    self.db,
+                    redis,
+                    tenant_id=tenant_id,
+                    target_member_id=target_member_id,
+                    operator_user_id=self.auth.user.id,
+                    source="platform",
+                    reason=reason,
+                    defer_session_purge=True,
+                    purge_user_ids_out=purge_ids,
+                )
+                await self.db.commit()
+            if purge_ids:
+                await purge_user_sessions(redis, purge_ids)
             return result
         except CustomException:
             # 先释放成员/Owner 行锁，再由独立短事务写失败审计。

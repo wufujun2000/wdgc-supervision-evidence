@@ -88,8 +88,8 @@ async function saveProfile(patch: Partial<UserProfileForm>) {
     await UserAPI.updateCurrentUserInfo({
       name: patch.name ?? profile.name ?? '',
       gender: patch.gender ?? profile.gender ?? '0',
-      mobile: profile.mobile || '',
-      email: profile.email || '',
+      // 手机号禁止本人自助修改：提交时省略 mobile；空邮箱传 null 防 EmailStr 422
+      email: profile.email?.trim() || null,
       username: profile.username || '',
       dept_name: profile.dept_name || '',
       positions: profile.positions || [],

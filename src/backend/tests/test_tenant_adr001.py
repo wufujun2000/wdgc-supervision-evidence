@@ -268,7 +268,7 @@ class TestOwnershipTransfer:
         assert test_client.post(f"/tenant/members/{target['id']}/disable", headers=owner_env["owner_headers"]).json()["success"] is True
         assert _transfer_tenant(test_client, owner_env["owner_headers"], target["id"]).status_code == 403
 
-    async def test_concurrent_transfer_single_winner(self, test_client: TestClient, redis_keys_compat) -> None:
+    async def test_concurrent_transfer_single_winner(self, test_client: TestClient) -> None:
         """验收 3：并发移交仅一成，任何时刻不产生零 Owner 或双 Owner。"""
         from conftest import _mock_redis
 
@@ -329,8 +329,8 @@ class TestProjectAppointments:
         # 同一成员：A 项目 SP、B 项目 SZ，各自独立生效
         assert test_client.get(f"/tenant/projects/{pa['id']}/members", headers=member_headers).status_code == 200
         assert test_client.get(f"/tenant/projects/{pb['id']}/members", headers=member_headers).status_code == 200
-        # Owner 未获项目任命：不能代行项目职责（验收 7）
-        assert test_client.get(f"/tenant/projects/{pa['id']}/members", headers=headers).status_code == 403
+        # B-01：Owner 持有 project_member_assign，可直接打开 P-TEN-05 查看本项目任命名单
+        assert test_client.get(f"/tenant/projects/{pa['id']}/members", headers=headers).status_code == 200
         # 未任命的其他成员 403
         third = _create_member(test_client, headers, account=_account())
         third_headers = _login(test_client, third["username"], "Abc123!x")
@@ -505,10 +505,12 @@ class TestReviewFixOwnership:
         # 角色授权走专门端点（create/update 不处理 menu_ids）
         assert test_client.put("/system/role/permission", json={"role_ids": [role_id], "menu_ids": [menu_id], "data_scope": 3}, headers=auth_headers).json()["success"] is True
         assert test_client.put(f"/system/user/update/{uid}", json={"role_ids": [role_id]}, headers=auth_headers).json()["success"] is True
-        # 加入租户 A（非 Owner），再冻结 A：平台处置仍应放行
-        assert test_client.post(
-            f"/platform/enterprise/{ent_a['id']}/members", json={"user_id": uid, "reason": "移交专员入组"}, headers=auth_headers
-        ).status_code < 300
+        # B-04：具备平台域权限（module_platform:*）账号严禁加入任何租户成员，未入租户即可直接跨租户移交
+        denied_bind = test_client.post(
+            f"/platform/enterprise/{ent_a['id']}/members", json={"user_id": uid, "reason": "B04禁止绑入"}, headers=auth_headers
+        )
+        assert denied_bind.status_code == 403
+        assert denied_bind.json()["error_code"] == "PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN"
         assert test_client.post(f"/platform/enterprise/freeze/{ent_a['id']}", headers=auth_headers).json()["success"] is True
 
         x_headers = _login(test_client, username, password)
@@ -568,12 +570,15 @@ class TestReviewFixOwnership:
         row = next(row for row in audit if row["reason"] == reason)
         assert row["result"] == "failed" and row["from_member_id"] == current["id"]
 
-        # A 域专门权限账号对 B 的当前 Owner 发起冲突移交，审计仍读取 B 原 Owner。
+        # 平台移交 B（B-04：平台专员严禁绑入租户，纯平台身份直接跨租户移交）
         uid, username, password = _mk_user(test_client, auth_headers)
         _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
-        assert test_client.post(
-            f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid, "reason": "跨租户审计用例"}, headers=auth_headers
-        ).status_code < 300
+        assert (
+            test_client.post(
+                f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid, "reason": "跨租户审计用例"}, headers=auth_headers
+            ).status_code
+            == 403
+        )
         x_headers = _login(test_client, username, password)
         x_reason = f"A到B失败-{uuid.uuid4().hex[:6]}"
         assert _transfer_platform(test_client, x_headers, other["id"], other_member["id"], x_reason, password=password).status_code == 409
@@ -750,11 +755,21 @@ class TestReviewFixProjects:
         hazards = (await db.execute(select(BizProjectMemberHazardModel.hazard_code).where(BizProjectMemberHazardModel.project_member_id == appointment_id))).scalars().all()
         assert list(hazards) == ["01"]
 
-        # 未任命的全权限 Admin 同样 403
+        # B-01：无 project_member_assign 且未任命项目的 Admin 403；获授 project_member_assign 后 200
         admin_member = _create_member(test_client, owner_headers, account=_account())
-        assert _grant(test_client, owner_headers, admin_member["id"], ALL_DELEGABLE).status_code < 300
+        assert (
+            _grant(
+                test_client,
+                owner_headers,
+                admin_member["id"],
+                ["tenant_member_manage", "tenant_admin_manage", "project_manage"],
+            ).status_code
+            < 300
+        )
         admin_headers = _login(test_client, admin_member["username"], "Abc123!x")
         assert test_client.get(f"/tenant/projects/{pa['id']}/members", headers=admin_headers).status_code == 403
+        assert _grant(test_client, owner_headers, admin_member["id"], ALL_DELEGABLE).status_code < 300
+        assert test_client.get(f"/tenant/projects/{pa['id']}/members", headers=admin_headers).status_code == 200
         # SA 携带危大 403
         assert test_client.post(f"/tenant/projects/{pa['id']}/members", json={"member_id": admin_member["id"], "role_code": "SA", "hazard_codes": ["01"]}, headers=owner_headers).status_code == 403
 

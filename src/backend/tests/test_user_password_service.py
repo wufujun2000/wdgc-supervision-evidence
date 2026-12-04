@@ -72,55 +72,24 @@ async def test_change_password_clears_must_change_and_purges_sessions(monkeypatc
     assert await s.change_password(UserChangePasswordSchema(old_password="x" * 8, new_password="Abc123!x"), redis=object()) == "ok"
     assert user.pwd_must_change is False
     assert purged == [{1}]
-    assert cleared == ["abc"]
+    assert cleared == [1]
 
 
 async def test_reset_and_forget_password(monkeypatch: pytest.MonkeyPatch) -> None:
-    target = SimpleNamespace(id=2, is_superuser=False, username="u2", pwd_must_change=False)
-
     class U:
         def __init__(self, *a): pass
-        async def get_or_404(self, **kw): return target
-        async def change_password(self, **kw): self.changed = kw
         async def get(self, **kw): return None
+
     s = _svc(monkeypatch, U)
-    async def detail(id): return "ok"
-    s.detail = detail
-    import app.modules.system.user.service as mod
-    async def hash_pwd(password): return "$pbkdf2-sha256$600000$" + "a" * 68
-    monkeypatch.setattr(mod.PwdUtil, "ahash_password", staticmethod(hash_pwd))
-
-    audits: list[dict] = []
-    purged: list[set[int]] = []
-    cleared: list[str] = []
-
-    async def fake_audit(db, **kw):
-        audits.append(kw)
-
-    async def fake_purge(redis, user_ids):
-        purged.append(user_ids)
-        return 1
-
-    async def fake_clear(redis, username):
-        cleared.append(username)
-
-    monkeypatch.setattr("app.modules.platform.member.service.write_identity_audit", fake_audit)
-    monkeypatch.setattr("app.modules.platform.member.service.purge_user_sessions", fake_purge)
-    monkeypatch.setattr("app.modules.system.auth.service.clear_password_failures", fake_clear)
-
-    assert await s.reset_password(ResetPasswordSchema(id=2, password="Abc123!x"), redis=object()) == "ok"
-    assert target.pwd_must_change is True
-    assert audits and audits[0]["event_type"] == "password_reset" and audits[0]["user_id"] == 2
-    assert purged == [{2}] and cleared == ["u2"]
+    # S-02：旧版通用 reset_password 已封窗停用（统一走平台受控重置 /platform/user-admin/{id}/password-reset）
+    with pytest.raises(CustomException, match="受控重置"):
+        await s.reset_password(ResetPasswordSchema(id=2, password="Abc123!x"), redis=object())
     assert await s.forget_password(UserForgetPasswordSchema(username="abc")) is None
-    class U2(U):
-        async def get_or_404(self, **kw): return SimpleNamespace(id=2, is_superuser=True)
-    s2 = _svc(monkeypatch, U2)
-    with pytest.raises(CustomException, match="超级管理员"):
-        await s2.reset_password(ResetPasswordSchema(id=2, password="Abc123!x"))
 
 
 async def test_register(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config.setting import settings
+
     created_payloads: list[dict] = []
 
     class U:
@@ -138,6 +107,10 @@ async def test_register(monkeypatch: pytest.MonkeyPatch) -> None:
     long_hash = "$pbkdf2-sha256$600000$" + "x" * 68
     async def hash_pwd(password): return long_hash
     monkeypatch.setattr(mod.PwdUtil, "ahash_password", staticmethod(hash_pwd))
+    # S-03：公网自助注册默认关闭（403）
+    with pytest.raises(CustomException, match="关闭公网自助注册"):
+        await s.register(UserRegisterSchema(username="abc", password="Abc123!x", name="A"))
+    monkeypatch.setattr(settings, "PUBLIC_REGISTER_ENABLE", True)
     assert await s.register(UserRegisterSchema(username="abc", password="Abc123!x", name="A")) == "ok"
     assert created_payloads[0]["password"] == long_hash
     class U2(U):

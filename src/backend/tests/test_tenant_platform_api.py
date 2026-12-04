@@ -184,9 +184,11 @@ class TestProvisionLifecycle:
 
         resp = test_client.get("/system/user/current/info", headers=headers)
         assert resp.status_code == 401
-        assert "停用" in resp.json()["msg"]
         for key in _session_keys(_token(headers)):
             assert key not in _mock_redis_store, key
+        blocked_login = test_client.post("/system/auth/login", data={"username": username, "password": password})
+        assert blocked_login.status_code == 403
+        assert "停用" in blocked_login.json()["msg"]
 
         # 重新启用后可再次登录（企业仍正常）
         assert test_client.patch("/system/user/status/batch", json={"ids": [uid], "status": 0}, headers=auth_headers).json()["success"] is True

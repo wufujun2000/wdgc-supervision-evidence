@@ -6,10 +6,13 @@ const api = vi.hoisted(() => ({
   listMembers: vi.fn(),
   bindMember: vi.fn(),
   disableMember: vi.fn(),
+  reinstateMember: vi.fn(),
+  reinstateOwner: vi.fn(),
   detailEnterprise: vi.fn(),
   updateEnterprise: vi.fn(),
   listOwnerAudit: vi.fn(),
   transferOwner: vi.fn(),
+  unfreezeEnterprise: vi.fn(),
 }));
 const confirm = vi.hoisted(() => ({ action: vi.fn() }));
 
@@ -75,12 +78,14 @@ async function mountPage() {
   });
   return wrapper.vm as unknown as {
     bindings: Array<Record<string, unknown>>;
-    bindForm: { user_id?: number; emp_no?: string };
+    bindForm: { user_id?: number; emp_no?: string; reason: string };
     editForm: { id?: number; name: string };
+    disableForm: { reason: string; confirm: boolean };
     openBindings(row: { id: number }): Promise<void>;
     closeBindings(): void;
     submitBind(): Promise<void>;
-    handleDisable(row: Record<string, unknown>, enterpriseId: number): Promise<void>;
+    handleDisable(row: Record<string, unknown>, enterpriseId: number): void;
+    submitDisable(): Promise<void>;
     openEdit(row: { id: number }): Promise<void>;
   };
 }
@@ -116,6 +121,7 @@ describe("enterprise stale async responses", () => {
     const vm = await mountPage();
     await vm.openBindings({ id: 1 });
     vm.bindForm.user_id = 101;
+    vm.bindForm.reason = "补绑测试";
     const pending = vm.submitBind();
     await vm.openBindings({ id: 2 });
     bindA.resolve(response(member(1, 1)));
@@ -130,6 +136,7 @@ describe("enterprise stale async responses", () => {
     const vm = await mountPage();
     const opening = vm.openBindings({ id: 1 });
     vm.bindForm.user_id = 101;
+    vm.bindForm.reason = "补绑测试";
     await vm.submitBind();
     expect(vm.bindings.map((row) => row.id)).toEqual([1]);
     listA.resolve(response([]));
@@ -140,14 +147,13 @@ describe("enterprise stale async responses", () => {
   it("确认停用前切换企业后不得再发送旧成员停用", async () => {
     const aRow = member(1, 1);
     api.listMembers.mockImplementation((id: number) => Promise.resolve(response([member(id, id)])));
-    const confirmation = deferred<void>();
-    confirm.action.mockReturnValue(confirmation.promise);
     const vm = await mountPage();
     await vm.openBindings({ id: 1 });
-    const pending = vm.handleDisable(aRow, 1);
+    vm.handleDisable(aRow, 1);
+    vm.disableForm.reason = "停用测试";
+    vm.disableForm.confirm = true;
     await vm.openBindings({ id: 2 });
-    confirmation.resolve();
-    await pending;
+    await vm.submitDisable();
     expect(api.disableMember).not.toHaveBeenCalled();
   }, 15000);
 

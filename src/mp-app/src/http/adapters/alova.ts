@@ -1,5 +1,5 @@
 import type { Method } from 'alova'
-import type { UniappNormalResponse } from '../types'
+import type { IResponse, UniappNormalResponse } from '../types'
 import AdapterUniapp from '@alova/adapter-uniapp'
 import { createAlova } from 'alova'
 import VueHook from 'alova/vue'
@@ -112,14 +112,20 @@ const alovaInstance = createAlova({
   statesHook: VueHook,
 
   beforeRequest(method) {
-    // 设置默认 Content-Type
-    method.config.headers = {
-      ContentType: ContentTypeEnum.JSON,
-      Accept: 'application/json, text/plain, */*',
-      ...method.config.headers,
-    }
+    const customHeaders = (method.config.headers || {}) as Record<string, string>
+    const normalizedHeaders: Record<string, string> = { ...customHeaders }
+    if (!normalizedHeaders['Content-Type'] && !normalizedHeaders['content-type'])
+      normalizedHeaders['Content-Type'] = ContentTypeEnum.JSON
+    if (!normalizedHeaders.Accept)
+      normalizedHeaders.Accept = 'application/json, text/plain, */*'
+    // 设置默认 Content-Type（修复 ContentType 拼写错导致部分后端/网关校验失败）
+    method.config.headers = normalizedHeaders
 
     const { config } = method
+    // 支持按单次请求覆盖 timeout（如大文件上传/弱网场景）
+    const metaTimeout = Number(config.meta?.timeout)
+    if (Number.isFinite(metaTimeout) && metaTimeout > 0)
+      config.timeout = metaTimeout
     // 处理动态域名
     if (config.meta?.domain)
       method.baseURL = config.meta.domain
@@ -158,12 +164,12 @@ const alovaInstance = createAlova({
       // 401：uniapp adapter 对 401 也走成功回调，需在此手动刷新 + 重放
       if (statusCode === HttpStatus.UNAUTHORIZED)
         return handleUnauthorized(method, rawData)
-      if (statusCode !== 200)
-        return throwApiError(getErrorMessage(statusCode, rawData), config)
+      if (statusCode < 200 || statusCode >= 300)
+        return throwApiError(getErrorMessage(statusCode, rawData), config, { statusCode, rawData })
 
       const { code, message, msg, data } = rawData
       if (code !== ResultEnum.SUCCESS) {
-        return throwApiError(msg || message || '请求错误', config)
+        return throwApiError(msg || message || '请求错误', config, { statusCode, rawData })
       }
       // 处理成功响应，返回业务数据
       return data
@@ -194,8 +200,20 @@ function notifyError(message: string) {
  * 抛出接口错误并统一全局提示
  * 页面无需再单独提取/展示错误信息；meta.silent 可用于内联处理场景（如聊天内联展示）
  */
-function throwApiError(message: string, config: { meta?: Record<string, any> }) {
-  const err = new Error(message) as Error & { __toasted?: boolean }
+function throwApiError(
+  message: string,
+  config: { meta?: Record<string, any> },
+  extra?: { statusCode?: number, rawData?: IResponse },
+) {
+  const err = new Error(message) as Error & {
+    __toasted?: boolean
+    statusCode?: number
+    error_code?: string | null
+    rawData?: IResponse
+  }
+  err.statusCode = extra?.statusCode ?? extra?.rawData?.status_code
+  err.error_code = extra?.rawData?.error_code ?? null
+  err.rawData = extra?.rawData
   if (!config.meta?.silent) {
     err.__toasted = true
     notifyError(message)

@@ -6,10 +6,13 @@ const api = vi.hoisted(() => ({
   listMembers: vi.fn(),
   bindMember: vi.fn(),
   disableMember: vi.fn(),
+  reinstateMember: vi.fn(),
+  reinstateOwner: vi.fn(),
   detailEnterprise: vi.fn(),
   updateEnterprise: vi.fn(),
   listOwnerAudit: vi.fn(),
   transferOwner: vi.fn(),
+  unfreezeEnterprise: vi.fn(),
 }));
 const confirm = vi.hoisted(() => ({ action: vi.fn() }));
 
@@ -77,7 +80,7 @@ async function mountPage(stubs: Stubs = { ElTable: true, ElTableColumn: true }) 
   wrapper = shallowMount(EnterprisePage, { global: { stubs } });
   return wrapper.vm as unknown as {
     bindings: Array<Record<string, unknown>>;
-    transferForm: { target_member_id?: number; reason: string; confirm: boolean };
+    transferForm: { target_member_id?: number; reason: string; password: string; confirm: boolean };
     openBindings(row: { id: number }): Promise<void>;
     openTransfer(row: { id: number }): Promise<void>;
     submitTransfer(): Promise<void>;
@@ -109,9 +112,15 @@ describe("enterprise transfer & audit sync (F-04)", () => {
     await vm.openTransfer({ id: 7 });
     vm.transferForm.target_member_id = 2;
     vm.transferForm.reason = "移交测试";
+    vm.transferForm.password = "Abc123!x";
     vm.transferForm.confirm = true;
     await vm.submitTransfer();
-    expect(api.transferOwner).toHaveBeenCalledWith(7, { target_member_id: 2, reason: "移交测试", confirm: true });
+    expect(api.transferOwner).toHaveBeenCalledWith(7, {
+      target_member_id: 2,
+      reason: "移交测试",
+      password: "Abc123!x",
+      confirm: true,
+    });
     const oldOwner = vm.bindings.find((m) => m.id === 1)!;
     const newOwner = vm.bindings.find((m) => m.id === 2)!;
     expect(oldOwner.is_owner).toBe(false);

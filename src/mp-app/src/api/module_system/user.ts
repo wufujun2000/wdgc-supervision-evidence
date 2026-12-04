@@ -234,7 +234,7 @@ export interface UserInfo extends BaseType {
   username?: string
   name?: string
   avatar?: string
-  email?: string
+  email?: string | null
   mobile?: string
   gender?: string
   password?: string
@@ -311,7 +311,7 @@ export interface UserProfileForm extends BaseFormType {
   name?: string
   gender?: string
   mobile?: string
-  email?: string
+  email?: string | null
   username?: string
   dept_name?: string
   positions?: positionSelectorType[]

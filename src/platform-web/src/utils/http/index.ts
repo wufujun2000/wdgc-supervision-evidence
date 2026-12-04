@@ -352,7 +352,7 @@ request.interceptors.response.use(
       const blobMessage = await readBlobErrorMessage(data);
       if (blobMessage) {
         ElMessage.error(blobMessage);
-        return Promise.reject(new HttpError(blobMessage, status || ApiStatus.error));
+        return Promise.reject(new HttpError(blobMessage, status || ApiStatus.error, { data }));
       }
       // 拿不到结构化错误体（真正的二进制内容 / 空内容 / 下载中断）：
       // 不抛额外异常，继续走下面的状态码兜底
@@ -366,14 +366,14 @@ request.interceptors.response.use(
       // 交由下方 catch 块的 redirectToLogin 统一处理，避免双通知
       if (config?.url?.endsWith("/auth/token/refresh")) {
         return Promise.reject(
-          new HttpError(data?.msg || $t("httpMsg.unauthorized"), ApiStatus.unauthorized)
+          new HttpError(data?.msg || $t("httpMsg.unauthorized"), ApiStatus.unauthorized, { data })
         );
       }
 
       // 无请求配置（罕见）或 logout 自身返回 401，直接跳转登录
       if (!config || config.url?.includes("auth/logout")) {
         await redirectToLogin($t("httpMsg.unauthorized"));
-        return Promise.reject(new HttpError($t("httpMsg.unauthorized"), ApiStatus.unauthorized));
+        return Promise.reject(new HttpError($t("httpMsg.unauthorized"), ApiStatus.unauthorized, { data }));
       }
 
       // 首次 401：发起 refresh；后续并发 401 入队等待
@@ -413,7 +413,7 @@ request.interceptors.response.use(
     if (status === 403) {
       ElMessage.error(data?.msg || $t("httpMsg.forbidden"));
       return Promise.reject(
-        new HttpError(data?.msg || $t("httpMsg.forbidden"), ApiStatus.forbidden)
+        new HttpError(data?.msg || $t("httpMsg.forbidden"), ApiStatus.forbidden, { data })
       );
     }
 
@@ -431,7 +431,8 @@ request.interceptors.response.use(
     return Promise.reject(
       new HttpError(
         message,
-        data?.code === ResultEnum.UNAUTHORIZED ? ApiStatus.unauthorized : status || ApiStatus.error
+        data?.code === ResultEnum.UNAUTHORIZED ? ApiStatus.unauthorized : status || ApiStatus.error,
+        { data }
       )
     );
   }

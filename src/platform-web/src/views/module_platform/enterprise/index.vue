@@ -186,11 +186,11 @@
             :model-value="bindForm.user_id"
             @update:model-value="(v: number | undefined) => (bindForm.user_id = v)"
           />
-          <ElInput v-model="bindForm.emp_no" placeholder="工号（可空）" class="w-36" clearable />
+          <ElInput v-model="bindForm.reason" placeholder="补绑原因（必填）" class="w-48" clearable />
           <ElButton type="primary" :loading="bindSubmitLoading" @click="submitBind"
             >添加成员</ElButton
           >
-          <span class="text-xs text-g-500">无 Owner 租户的首名成员自动成为企业拥有者</span>
+          <span class="text-xs text-g-500">无 Owner 租户的首名成员自动成为企业拥有者（工号自动生成）</span>
         </template>
         <ElButton v-if="checkPerm('module_platform:enterprise:audit')" @click="toggleAudit">
           {{ auditVisible ? "隐藏移交记录" : "移交记录" }}
@@ -218,18 +218,33 @@
             />
           </template>
         </ElTableColumn>
-        <ElTableColumn label="操作" width="110" align="center">
+        <ElTableColumn label="操作" width="130" align="center">
           <template #default="{ row }">
             <ElButton
-              v-if="checkPerm('module_platform:enterprise:unbind')"
+              v-if="row.status === 0 && checkPerm('module_platform:enterprise:unbind')"
               link
               type="danger"
               size="small"
-              :disabled="row.is_owner"
-              :title="row.is_owner ? '企业拥有者须先移交所有权' : ''"
+              :disabled="row.is_owner && currentEnterprise?.status !== 0"
+              :title="
+                row.is_owner
+                  ? currentEnterprise?.status === 0
+                    ? '冻结企业光杆 Owner 可受控释放'
+                    : '正常企业拥有者须先移交所有权'
+                  : ''
+              "
               @click="handleDisable(row, currentEnterprise?.id)"
             >
-              停用
+              {{ row.is_owner && currentEnterprise?.status === 0 ? "释放" : "停用" }}
+            </ElButton>
+            <ElButton
+              v-else-if="row.status === 1 && checkPerm('module_platform:enterprise:bind')"
+              link
+              type="primary"
+              size="small"
+              @click="handleReinstateMember(row, currentEnterprise?.id)"
+            >
+              复职
             </ElButton>
           </template>
         </ElTableColumn>
@@ -297,8 +312,87 @@
           show-word-limit
           placeholder="移交原因（必填，如 Owner 离职、停用、失联等）"
         />
+        <ElInput
+          v-model="transferForm.password"
+          type="password"
+          show-password
+          maxlength="128"
+          placeholder="请输入当前操作者登录密码进行复核（必填）"
+        />
         <ElCheckbox v-model="transferForm.confirm">
           我已二次确认：移交后原 Owner 失去企业拥有者身份，双方需重新登录
+        </ElCheckbox>
+      </div>
+    </FaDialog>
+
+    <!-- 停用 / 冻结释放成员确认 -->
+    <FaDialog
+      v-model="disableVisible"
+      :title="disableForm.isOwner ? '受控释放冻结企业 Owner' : '停用成员'"
+      form-mode="create"
+      confirm-text="确认执行"
+      :confirm-loading="disableSubmitLoading"
+      @cancel="closeDisableDialog"
+      @close="closeDisableDialog"
+      @confirm="submitDisable"
+      size="sm"
+    >
+      <ElAlert
+        type="warning"
+        :closable="false"
+        :title="
+          disableForm.isOwner
+            ? '释放后该企业将处于无 Owner 冻结状态，后续解冻须通过「补设拥有者并解冻」原子流程指定新拥有者。'
+            : `确定停用成员「${disableForm.username}」吗？停用后其会话立即失效，历史记录保留。`
+        "
+      />
+      <div class="mt-4 flex flex-col gap-3">
+        <ElInput
+          v-model="disableForm.reason"
+          type="textarea"
+          :rows="2"
+          maxlength="500"
+          show-word-limit
+          placeholder="请填写停用/释放原因（必填，写入身份审计）"
+        />
+        <ElCheckbox v-model="disableForm.confirm">
+          我已二次确认停用该成员并立即清退其全部会话
+        </ElCheckbox>
+      </div>
+    </FaDialog>
+
+    <!-- 无主冻结企业：补设拥有者并解冻 -->
+    <FaDialog
+      v-model="reinstateOwnerVisible"
+      :title="`补设拥有者并解冻 · ${reinstateOwnerEnterprise?.name ?? ''}`"
+      form-mode="create"
+      confirm-text="补设并解冻"
+      :confirm-loading="reinstateOwnerSubmitLoading"
+      @cancel="reinstateOwnerVisible = false"
+      @close="reinstateOwnerVisible = false"
+      @confirm="submitReinstateOwner"
+      size="md"
+    >
+      <ElAlert
+        type="info"
+        :closable="false"
+        title="该企业已无在任拥有者，禁直接解冻。请指定新拥有者账号（须未在其他企业有效在职）并同时完成解冻。"
+      />
+      <div class="mt-4 flex flex-col gap-3">
+        <FaUserTableSelect
+          :model-value="reinstateOwnerForm.user_id"
+          @update:model-value="(v: number | undefined) => (reinstateOwnerForm.user_id = v)"
+        />
+        <ElInput
+          v-model="reinstateOwnerForm.reason"
+          type="textarea"
+          :rows="2"
+          maxlength="500"
+          show-word-limit
+          placeholder="补设拥有者并解冻原因（必填，写入审计）"
+        />
+        <ElCheckbox v-model="reinstateOwnerForm.confirm">
+          我已二次确认指定该账号为新企业拥有者并解冻企业
         </ElCheckbox>
       </div>
     </FaDialog>
@@ -320,12 +414,13 @@ import { useTable } from "@/hooks/core/useTable";
 import { confirmAction } from "@/hooks/core/useConfirm";
 import { checkPerm } from "@/utils/checkPerm";
 import {
+  HttpError,
   formatDateTime,
   renderTableOperationCell,
   resolveStatusColumns,
   type TableOperationAction,
 } from "@utils";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 
 defineOptions({
   name: "PlatformEnterprise",
@@ -565,8 +660,14 @@ const provisionRules = computed(() => {
         : [],
     admin_name:
       mode === "create" ? [{ required: true, message: "请输入管理员姓名", trigger: "blur" }] : [],
-    admin_mobile: [{ pattern: /^1\d{10}$/, message: "手机号格式不正确", trigger: "blur" }],
-    admin_password: [{ min: 6, message: "初始密码至少 6 位", trigger: "blur" }],
+    admin_mobile: [{ pattern: /^1[3-9]\d{9}$/, message: "手机号格式不正确", trigger: "blur" }],
+    admin_password: [
+      {
+        pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,32}$/,
+        message: "初始密码需为 8~32 位且包含大小写字母和数字",
+        trigger: "blur",
+      },
+    ],
   };
 });
 
@@ -774,6 +875,7 @@ const bindingsEnterpriseId = ref<number | undefined>(undefined);
 const bindForm = ref({
   user_id: undefined as number | undefined,
   emp_no: undefined as string | undefined,
+  reason: "",
 });
 
 function isCurrentBindingsRequest(requestToken: number, enterpriseId: number) {
@@ -825,7 +927,7 @@ async function openBindings(row: EnterpriseTable) {
   bindings.value = [];
   bindingsEnterpriseId.value = undefined;
   bindSubmitLoading.value = false;
-  bindForm.value = { user_id: undefined, emp_no: undefined };
+  bindForm.value = { user_id: undefined, emp_no: undefined, reason: "" };
   bindingsVisible.value = true;
   auditVisible.value = false;
   audits.value = [];
@@ -840,6 +942,11 @@ async function submitBind() {
     ElMessage.warning("请选择要绑定的账号");
     return;
   }
+  const reason = bindForm.value.reason.trim();
+  if (!reason) {
+    ElMessage.warning("请填写补绑原因");
+    return;
+  }
   // 写操作开启新代次：较早的 list 响应不得覆盖随后追加的新成员。
   const requestToken = ++bindingsRequestToken.value;
   bindingsLoading.value = false;
@@ -849,10 +956,11 @@ async function submitBind() {
     const res = await EnterpriseAPI.bindMember(enterpriseId, {
       user_id: userId,
       emp_no: empNo || undefined,
+      reason,
     });
     if (!isCurrentBindingsRequest(requestToken, enterpriseId)) return;
     ElMessage.success("添加成员成功");
-    bindForm.value = { user_id: undefined, emp_no: undefined };
+    bindForm.value = { user_id: undefined, emp_no: undefined, reason: "" };
     // 响应即最新成员（含 username/name/is_owner），本地追加避免提交前刷新竞态
     if (res.data?.data) {
       bindings.value = [...bindings.value, res.data.data];
@@ -863,26 +971,112 @@ async function submitBind() {
   }
 }
 
-async function handleDisable(row: TenantMember, enterpriseId: number | undefined) {
+const disableVisible = ref(false);
+const disableSubmitLoading = ref(false);
+const disableForm = ref<{
+  row: TenantMember | null;
+  enterpriseId: number | undefined;
+  requestToken: number;
+  memberId: number | undefined;
+  username: string;
+  isOwner: boolean;
+  reason: string;
+  confirm: boolean;
+}>({
+  row: null,
+  enterpriseId: undefined,
+  requestToken: 0,
+  memberId: undefined,
+  username: "",
+  isOwner: false,
+  reason: "",
+  confirm: false,
+});
+
+function closeDisableDialog() {
+  disableVisible.value = false;
+  disableSubmitLoading.value = false;
+  disableForm.value.row = null;
+}
+
+function handleDisable(row: TenantMember, enterpriseId: number | undefined) {
   const memberId = row.id;
   if (memberId == null || enterpriseId == null) return;
   const requestToken = bindingsRequestToken.value;
   if (!isCurrentBindingMember(row, enterpriseId, requestToken)) return;
-  if (row.is_owner) {
-    ElMessage.warning("企业拥有者须先移交所有权，禁止直接停用");
+  if (row.is_owner && currentEnterprise.value?.status !== 0) {
+    ElMessage.warning("正常企业的拥有者须先移交所有权，冻结后方可执行光杆 Owner 受控释放");
     return;
   }
+  disableForm.value = {
+    row,
+    enterpriseId,
+    requestToken,
+    memberId,
+    username: String(row.username ?? row.user_id ?? ""),
+    isOwner: Boolean(row.is_owner),
+    reason: "",
+    confirm: false,
+  };
+  disableVisible.value = true;
+}
+
+async function submitDisable() {
+  const { row, enterpriseId, requestToken, memberId, reason, confirm } = disableForm.value;
+  const trimmed = reason.trim();
+  if (!trimmed) {
+    ElMessage.warning("请填写停用/释放原因");
+    return;
+  }
+  if (!confirm) {
+    ElMessage.warning("请勾选二次确认");
+    return;
+  }
+  if (!row || memberId == null || enterpriseId == null) return;
+  if (!isCurrentBindingMember(row, enterpriseId, requestToken)) {
+    closeDisableDialog();
+    return;
+  }
+  disableSubmitLoading.value = true;
   try {
-    await confirmAction(
-      `确定停用成员「${row.username ?? row.user_id}」吗？停用后其会话立即失效，历史记录保留。`,
-      "停用确认"
+    await EnterpriseAPI.disableMember(memberId, { reason: trimmed, confirm: true });
+    if (!isCurrentBindingMember(row, enterpriseId, requestToken)) return;
+    ElMessage.success(disableForm.value.isOwner ? "受控释放企业拥有者成功" : "停用成员成功");
+    row.status = 1;
+    row.is_owner = false;
+    row.is_admin = false;
+    closeDisableDialog();
+  } finally {
+    disableSubmitLoading.value = false;
+  }
+}
+
+async function handleReinstateMember(row: TenantMember, enterpriseId: number | undefined) {
+  const memberId = row.id;
+  if (memberId == null || enterpriseId == null) return;
+  const requestToken = bindingsRequestToken.value;
+  if (!isCurrentBindingMember(row, enterpriseId, requestToken)) return;
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `请填写成员「${row.username ?? row.user_id}」的复职原因（仅恢复普通成员，不恢复历史管理权限与项目任命）`,
+      "受控复职成员",
+      {
+        confirmButtonText: "确认复职",
+        cancelButtonText: "取消",
+        inputPattern: /\S+/,
+        inputErrorMessage: "复职原因不能为空",
+        draggable: true,
+      }
     );
     if (!isCurrentBindingMember(row, enterpriseId, requestToken)) return;
-    await EnterpriseAPI.disableMember(memberId);
+    const res = await EnterpriseAPI.reinstateMember(memberId, { reason: value.trim() });
     if (!isCurrentBindingMember(row, enterpriseId, requestToken)) return;
-    ElMessage.success("停用成员成功");
-    // 停用不物理删除：本地标记状态
-    row.status = 1;
+    if (res.data?.data) {
+      Object.assign(row, res.data.data);
+    } else {
+      row.status = 0;
+    }
+    ElMessage.success("复职成员成功");
   } catch {
     // 用户取消
   }
@@ -894,6 +1088,7 @@ const transferSubmitLoading = ref(false);
 const transferForm = ref({
   target_member_id: undefined as number | undefined,
   reason: "",
+  password: "",
   confirm: false,
 });
 const transferCandidates = computed(() =>
@@ -912,7 +1107,7 @@ async function openTransfer(row: EnterpriseTable) {
   const enterpriseId = row.id;
   currentEnterprise.value = row;
   transferSubmitLoading.value = false;
-  transferForm.value = { target_member_id: undefined, reason: "", confirm: false };
+  transferForm.value = { target_member_id: undefined, reason: "", password: "", confirm: false };
   const requestToken = await loadBindings();
   if (requestToken == null || !isCurrentBindingsRequest(requestToken, enterpriseId)) return;
   transferVisible.value = true;
@@ -931,6 +1126,11 @@ async function submitTransfer() {
     ElMessage.warning("请填写移交原因");
     return;
   }
+  const password = transferForm.value.password;
+  if (!password) {
+    ElMessage.warning("请输入操作者登录密码以完成复核");
+    return;
+  }
   if (!transferForm.value.confirm) {
     ElMessage.warning("请勾选二次确认");
     return;
@@ -941,6 +1141,7 @@ async function submitTransfer() {
     await EnterpriseAPI.transferOwner(enterpriseId, {
       target_member_id: targetMemberId,
       reason,
+      password,
       confirm: true,
     });
     if (!isCurrentBindingsRequest(requestToken, enterpriseId)) return;
@@ -995,15 +1196,65 @@ async function handleFreeze(row: EnterpriseTable) {
   }
 }
 
+const reinstateOwnerVisible = ref(false);
+const reinstateOwnerSubmitLoading = ref(false);
+const reinstateOwnerEnterprise = ref<EnterpriseTable | null>(null);
+const reinstateOwnerForm = ref({
+  user_id: undefined as number | undefined,
+  reason: "",
+  confirm: false,
+});
+
+async function submitReinstateOwner() {
+  const enterprise = reinstateOwnerEnterprise.value;
+  if (!enterprise?.id) return;
+  if (!reinstateOwnerForm.value.user_id) {
+    ElMessage.warning("请选择新企业拥有者账号");
+    return;
+  }
+  const reason = reinstateOwnerForm.value.reason.trim();
+  if (!reason) {
+    ElMessage.warning("请填写补设并解冻原因");
+    return;
+  }
+  if (!reinstateOwnerForm.value.confirm) {
+    ElMessage.warning("请勾选二次确认");
+    return;
+  }
+  reinstateOwnerSubmitLoading.value = true;
+  try {
+    await EnterpriseAPI.reinstateOwner(enterprise.id, {
+      user_id: reinstateOwnerForm.value.user_id,
+      reason,
+      confirm: true,
+    });
+    enterprise.status = 1;
+    reinstateOwnerVisible.value = false;
+    ElMessage.success("补设拥有者并解冻成功");
+  } finally {
+    reinstateOwnerSubmitLoading.value = false;
+  }
+}
+
 async function handleUnfreeze(row: EnterpriseTable) {
   if (row.id == null) return;
   try {
     await confirmAction(`确定解冻「${row.name}」吗？解冻后绑定用户可重新登录。`, "解冻确认");
+  } catch {
+    return;
+  }
+  try {
     const res = await EnterpriseAPI.unfreezeEnterprise(row.id);
     row.status = res.data?.data?.status ?? 1;
     ElMessage.success("解冻企业租户成功");
-  } catch {
-    // 用户取消
+  } catch (error) {
+    const errorCode =
+      error instanceof HttpError ? (error.data as { error_code?: string } | undefined)?.error_code : undefined;
+    if (errorCode === "ENTERPRISE_OWNER_MISSING") {
+      reinstateOwnerEnterprise.value = row;
+      reinstateOwnerForm.value = { user_id: undefined, reason: "", confirm: false };
+      reinstateOwnerVisible.value = true;
+    }
   }
 }
 

@@ -17,7 +17,7 @@ def test_import_gender() -> None:
     assert UserService._import_gender("女") == "1"
     assert UserService._import_gender("未知") == "2"
     assert UserService._import_gender("0") == "0"
-    assert UserService._import_gender(None) == "1"
+    assert UserService._import_gender(None) == "2"
 
 
 def test_import_template_and_export() -> None:

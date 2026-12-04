@@ -148,6 +148,43 @@ async def require_permission(db: AsyncSession, code: str) -> None:
         raise CustomException(msg=f"缺少权限: {code}", code=RET.FORBIDDEN.code)
 
 
+async def has_any_permission(db: AsyncSession, codes: set[str] | frozenset[str]) -> bool:
+    """判定当前租户成员是否为 Owner 或持有指定可委托权限集合中的任一项（用于列表/只读入口分流）。"""
+    context = TenantRequestContext.get()
+    if context is None or context.tenant_id is None or context.member_id is None:
+        return False
+    if await is_current_owner(db, context.tenant_id, context.member_id):
+        return True
+    if not codes:
+        return False
+    from app.modules.tenant.member.model import BizTenantAdminModel, BizTenantAdminPermissionModel
+
+    granted = (
+        (
+            await db.execute(
+                select(BizTenantAdminPermissionModel.id)
+                .join(BizTenantAdminModel, BizTenantAdminModel.id == BizTenantAdminPermissionModel.admin_id)
+                .where(
+                    BizTenantAdminModel.tenant_id == context.tenant_id,
+                    BizTenantAdminModel.member_id == context.member_id,
+                    BizTenantAdminModel.is_deleted == False,  # noqa: E712
+                    BizTenantAdminPermissionModel.is_deleted == False,  # noqa: E712
+                    BizTenantAdminPermissionModel.permission_code.in_(codes),
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    return granted is not None
+
+
+async def require_any_permission(db: AsyncSession, codes: set[str] | frozenset[str], *, msg: str = "缺少操作权限") -> None:
+    """要求当前租户成员为 Owner 或至少持有 codes 中的任一权限。"""
+    if not await has_any_permission(db, codes):
+        raise CustomException(msg=msg, code=RET.FORBIDDEN.code)
+
+
 async def get_delegable_scope(db: AsyncSession) -> set[str]:
     """操作者自身可转授范围：Owner 全部 delegable；Admin 已授予集合；其余为空。"""
     context = TenantRequestContext.get()

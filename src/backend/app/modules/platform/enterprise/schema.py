@@ -9,21 +9,12 @@ from app.core.validator import mobile_validator, password_validator
 
 
 class AdminAccountSchema(BaseModel):
-    """一步开通：同事务新建企业管理员账号（初始密码留空则自动生成，仅响应返回一次）。"""
+    """一步开通：同事务新建企业管理员账号（初始密码留空则自动生成，仅响应返回一次；支持仅传手机号以手机号作登录名）。"""
 
-    username: str = Field(..., min_length=3, max_length=32, description="管理员登录账号")
+    username: str | None = Field(None, min_length=3, max_length=32, description="管理员登录账号（可留空，仅填手机号时自动沿用手机号）")
     name: str = Field(..., min_length=1, max_length=32, description="管理员姓名/昵称")
     mobile: str | None = Field(None, description="手机号")
     password: str | None = Field(None, description="初始密码（留空自动生成；线下告知企业）")
-
-    @field_validator("username")
-    @classmethod
-    def validate_username(cls, value: str):
-        """与基线用户创建同口径：字母开头，3-32 位"""
-        v = value.strip()
-        if not re.match(r"^[A-Za-z][A-Za-z0-9_.-]{2,31}$", v):
-            raise ValueError("账号需以字母开头，3-32 位，仅允许字母、数字、_ . -")
-        return v
 
     @field_validator("mobile")
     @classmethod
@@ -34,6 +25,20 @@ class AdminAccountSchema(BaseModel):
     @classmethod
     def validate_password(cls, value: str | None):
         return password_validator(value)
+
+    @model_validator(mode="after")
+    def normalize_username_and_mobile(self):
+        raw_username = self.username.strip() if isinstance(self.username, str) else ""
+        if not raw_username:
+            if not self.mobile:
+                raise ValueError("登录账号与手机号至少填写一项")
+            self.username = self.mobile
+            return self
+        is_mobile_username = bool(re.match(r"^1[3-9]\d{9}$", raw_username))
+        if not is_mobile_username and not re.match(r"^[A-Za-z][A-Za-z0-9_.-]{2,31}$", raw_username):
+            raise ValueError("账号需为 11 位手机号或以字母开头、3-32 位（字母/数字/_ . -）")
+        self.username = raw_username
+        return self
 
 
 class EnterpriseCreateSchema(BaseModel):

@@ -1,4 +1,5 @@
 import { useI18n } from 'vue-i18n'
+import AuthAPI from '@/api/module_system/auth'
 import { useUserStore } from '@/store/userStore'
 
 /**
@@ -51,8 +52,7 @@ export function useWxLogin() {
 
   /**
    * 微信手机号快速登录
-   * 配合 <button open-type="getPhoneNumber"> 使用
-   * 使用 2023+ 新方案：仅需 getPhoneNumber 回调返回的 code，无需 encryptedData/iv
+   * 配合 <button open-type="getPhoneNumber"> 使用：同时通过 uni.login 拿 login_code 核验 openid 绑定
    *
    * @param phoneCode getPhoneNumber 回调返回的动态令牌（e.detail.code）
    */
@@ -61,7 +61,33 @@ export function useWxLogin() {
     if (!phoneCode)
       throw new Error(t('login.phoneCodeFailed'))
 
-    await userStore.wxPhoneLogin({ code: phoneCode })
+    const { code: loginCode } = await uni.login({ provider: 'weixin' })
+    if (!loginCode)
+      throw new Error(t('login.wxAuthFailed'))
+
+    await userStore.wxPhoneLogin({ code: phoneCode, login_code: loginCode })
+    // #endif
+
+    // #ifndef MP-WEIXIN
+    uni.showToast({ title: t('login.wxOnly'), icon: 'none' })
+    // #endif
+  }
+
+  /**
+   * 微信 openid 账密复核绑定并自动完成登录
+   */
+  async function wxBindAndLogin(account: string, password: string): Promise<void> {
+    // #ifdef MP-WEIXIN
+    const { code: bindCode } = await uni.login({ provider: 'weixin' })
+    if (!bindCode)
+      throw new Error(t('login.wxAuthFailed'))
+
+    await AuthAPI.wxBind({ code: bindCode, username: account, password })
+    const { code: loginCode } = await uni.login({ provider: 'weixin' })
+    if (!loginCode)
+      throw new Error(t('login.wxAuthFailed'))
+
+    await userStore.wxLogin({ code: loginCode })
     // #endif
 
     // #ifndef MP-WEIXIN
@@ -72,5 +98,6 @@ export function useWxLogin() {
   return {
     wxLogin,
     wxPhoneLogin,
+    wxBindAndLogin,
   }
 }

@@ -7,7 +7,7 @@
 from enum import StrEnum
 
 # 契约版本：任何字典/字段/命名/留存规则变更必须递增，生成物携带该版本号防漂移。
-CONTRACT_VERSION = "2026-12-01-d1"
+CONTRACT_VERSION = "2026-12-03-dec005-v2"
 
 # ---------------------------------------------------------------------------
 # 危大工程类别（B002）：仅 01~11 与 00，不设第 12 类（DEC-003 §二.3）
@@ -81,7 +81,8 @@ class MediaKind(StrEnum):
 MEDIA_EXTENSIONS: dict[MediaKind, tuple[str, ...]] = {
     MediaKind.PHOTO: ("JPG",),
     MediaKind.VIDEO: ("MP4",),
-    MediaKind.PAPER: ("pdf",),  # 源文约定纸质扫描件小写 .pdf，影像大写 .JPG/.MP4
+    # DEC-005：一期纸质单据统一小程序现场相机翻拍照片归档(.JPG)，同时兼容已扫描 .pdf 历史/外部文件
+    MediaKind.PAPER: ("JPG", "pdf"),
 }
 
 # ---------------------------------------------------------------------------
@@ -138,3 +139,33 @@ STAGE_DIRS: dict[str, str] = {code: f"{code}_{name}" for code, name in STAGE_NAM
 # ---------------------------------------------------------------------------
 
 T00_NODE_CODE = "T-00"
+
+
+# ---------------------------------------------------------------------------
+# 最低履职角色（DEC-005）：节点库手标 SA/SP/SZ，系统只校验层级兼容，绝不反向推导
+# ---------------------------------------------------------------------------
+
+
+class DutyRole(StrEnum):
+    """节点最低履职角色：SA 监理员 < SP 专监 < SZ 总监。"""
+
+    SA = "SA"
+    SP = "SP"
+    SZ = "SZ"
+
+
+DUTY_ROLE_RANK: dict[DutyRole, int] = {
+    DutyRole.SA: 1,
+    DutyRole.SP: 2,
+    DutyRole.SZ: 3,
+}
+
+
+def can_role_satisfy_duty(actor_role: str, min_duty_role: str) -> bool:
+    """履职层级向下兼容校验（SZ >= SP >= SA）。"""
+    try:
+        actor = DutyRole(actor_role)
+        required = DutyRole(min_duty_role)
+    except ValueError:
+        return False
+    return DUTY_ROLE_RANK[actor] >= DUTY_ROLE_RANK[required]

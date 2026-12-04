@@ -104,12 +104,23 @@ class TestC1FrozenDefaultResolution:
         assert all(key not in _mock_redis_store for key in keys)
 
     def test_platform_specialist_self_info_keeps_session_and_transfer(self, test_client: TestClient, auth_headers: dict) -> None:
-        """平台移交专员兼属冻结租户：current/info 不清退会话，兜底移交仍可执行。"""
+        """平台移交专员存量双栖兜底：current/info 不清退会话，兜底移交仍可执行；新增直绑平台账号 403。"""
         ent = _provision(test_client, auth_headers)
         target = _bind(test_client, auth_headers, ent["id"], _mk_user(test_client, auth_headers)[0])
         uid, username, password = _mk_user(test_client, auth_headers)
-        _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
+        # B-04：先绑普通账号，再模拟存量双栖授予平台权限，验证认证层 C1 纵深防御仍生效
         _bind(test_client, auth_headers, ent["id"], uid)
+        _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
+
+        # 新增具备平台权限的账号禁止直绑进租户（B-04，在企业未冻结前验证专属错误码）
+        uid_new, _, _ = _mk_user(test_client, auth_headers)
+        _grant_menu_permissions(test_client, auth_headers, uid_new, {"module_platform:enterprise:transfer"})
+        denied_bind = test_client.post(
+            f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid_new, "reason": "B04拦截"}, headers=auth_headers
+        )
+        assert denied_bind.status_code == 403
+        assert denied_bind.json()["error_code"] == "PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN"
+
         _freeze(test_client, auth_headers, ent["id"])
 
         headers = _login(test_client, username, password)
@@ -129,8 +140,8 @@ class TestC1FrozenDefaultResolution:
         """C1 返工：显式 X-Tenant-Id 选中冻结租户一律 401 并清退，平台权限账号自查豁免不适用。"""
         ent = _provision(test_client, auth_headers)
         uid, username, password = _mk_user(test_client, auth_headers)
-        _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
         _bind(test_client, auth_headers, ent["id"], uid)
+        _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
         _freeze(test_client, auth_headers, ent["id"])
 
         headers = _login(test_client, username, password)

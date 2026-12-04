@@ -1,217 +1,43 @@
-# 项目文档中心
+# 项目文档中心（`docs/README.md`）
 
-本文件是危大工程监理履职证据链系统的文档总目录，记录各目录和文件的用途、当前有效版本、生成关系及阅读顺序。
+本文件记录工程仓 `docs/` 各子目录定位、现行有效基线与历史归档边界。工程总入口请见根目录 [`README.md`](../README.md)。
 
-项目总体介绍和工程入口见根目录 [`README.md`](../README.md)。开发 Agent 应先阅读根 README，再通过本文件定位具体依据，不应直接从历史版本或历次评审意见推断当前需求。
+---
 
-## 一、当前文档基线
+## 一、现行有效基线与协同唯一真值
 
-| 维度 | 当前状态 | 查阅位置 |
+| 维度 | 当前状态与真值位置 | 说明 |
 | :--- | :--- | :--- |
-| 当前需求版本 | PRD v2.4 基线冻结版（2026-11-16 冻结），技术基线搭建与前端原型开发的当前需求基线 | `02-prd/PRD_v2.4_基线冻结版.md` |
-| 当前架构版本 | 总体架构 v1.5 基线冻结版，技术基线已确定并开始搭建 | `03-architecture/system-architecture-design.md` |
-| 当前身份权限决策 | ADR-001 已拍板：统一账号、租户成员、项目成员；企业拥有者唯一且可原子移交；企业管理员按可委托权限授权；项目角色按项目任命 | `03-architecture/ADR-001-tenant-identity-and-authorization.md` |
-| 当前环境治理 | 开发测试 MySQL/Redis 命名与配置边界已确认；生产环境尚未初始化 | `03-architecture/environment-isolation-and-production-initialization.md` |
-| 当前双环境配置结构 | 结构设计完成；生产配置实例未创建，生产正式配置来源约定为部署平台进程环境变量 | `03-architecture/dual-environment-configuration-design.md` |
-| 节点结构 | 347 条基线记录、347 个唯一 `node_uid` | `04-baseline-data/hazard_nodes_seed.json` |
-| 标准字段 | 24 个标准编号字段、30 个内部扩展列 | `04-baseline-data/metadata_and_forms_dictionary.json` |
-| 校审人工输入 | 独立保存专家决定，生成器按节点与源指纹合并，重跑不覆盖 | `04-baseline-data/source_review_decisions.json` |
-| 源数据校审 | 16 条已确认、331 条待审，另有 1 条原始内容错配 | `04-baseline-data/source_data_review_log.json` |
-| 静态一致性 | 自动检查结果以 `checks_passed/checks_total` 为准，校验后同步综合报告中的静态门禁状态 | `04-baseline-data/prd_consistency_report.json`、`04-baseline-data/validation_report.json` |
-| 业务上线准入 | BLOCKED，不表示禁止技术基线、原型和限定范围开发 | `04-baseline-data/validation_report.json` |
-| 技术 PoC | 已有工作清单，尚需真实测试证据 | `05-verification/technical-poc-verification-checklist.md` |
-| 法务与隐私 | 尚需专项复核 | 同上及当前 PRD 第 7.7 节 |
+| **最高业务裁决** | 协同仓 `baseline/decisions/DEC-001` ~ `DEC-005` | **`DEC-005`（2026-12-03）为最高准绳**：215 标准节点/11 类、极简四态、相机强制实拍、删除工地监控 90 天分支 |
+| **现行 PRD 与原型** | 协同仓 `product/prd/` 与 `product/prototype/` | 工程仓 `docs/02-prd/` 已作废留档 |
+| **数据与存储契约（B6）** | [`07-contracts/prd-v3-ch6-evidence-contract.md`](./07-contracts/prd-v3-ch6-evidence-contract.md) | 由 `scripts/generate_prd_ch6_contract.py` 从 `src/backend/evidence_contract/` 自动生成，禁止手改 |
+| **标准节点机器基线** | [`04-baseline-data/standard_nodes_215_v20261130.json`](./04-baseline-data/standard_nodes_215_v20261130.json) | 215 条标准节点（`A-册-序` 身份、V/P 手标、`01~11` 类别）；原 347 条旧种子仅作历史对照 |
+| **身份与节点架构决议** | [`03-architecture/ADR-001-tenant-identity-and-authorization.md`](./03-architecture/ADR-001-tenant-identity-and-authorization.md)<br>[`03-architecture/ADR-002-evidence-contract-and-node-library.md`](./03-architecture/ADR-002-evidence-contract-and-node-library.md) | 统一账号/租户成员/项目任命三层模型 + 215 节点版本化快照与对象级留存规则 |
+| **环境与配置治理** | [`03-architecture/environment-isolation-and-production-initialization.md`](./03-architecture/environment-isolation-and-production-initialization.md)<br>[`03-architecture/dual-environment-configuration-design.md`](./03-architecture/dual-environment-configuration-design.md) | 开发环境隔离在 MySQL 3307 / Redis 6380；生产空库初始化与秘密管理边界 |
 
-当前文档、数据和评审材料较多，是因为项目处于需求定版、原型开发与技术基线并行阶段。随着真实代码、数据库迁移、OpenAPI 和测试报告形成，后续开发应逐步以工程产物和实测结果为直接依据。
+---
 
-## 二、目录总览
+## 二、目录结构与历史归档边界
 
 ```text
 docs/
-├── README.md                         # 文档中心与逐文件索引
-├── 00-source-materials/              # 原始研究材料，不作为现行法规原文
-├── 01-review-reports/                # 代码/安全/架构独立审查与复审报告
-├── 02-prd/                           # 历史产品需求文档（现行 PRD 请看协同仓 product/prd/）
-├── 03-architecture/                  # 总体架构、ADR 与环境隔离规范
-├── 04-baseline-data/                 # 机器可读数据、字典与校验报告
-├── 05-verification/                  # 业务校审与技术验证送审记录
-├── 06-collaboration/                 # 【2026-12-02 已冻结历史归档】见 06-collaboration/README.md
-├── 07-contracts/                     # B6 契约生成器生成物（禁止手改）
-└── 99-session-handoff/               # 非权威各角色会话交接指针（tech/ 与 expert/ 互不越界）
+├── README.md                         # 本索引文档
+├── 00-source-materials/              # 【只读参考】课题组原始文稿，禁绕过 baseline 直抄
+├── 01-review-reports/                # 第三方专题/代码/安全评审报告（含 E-review 2026-12-03）
+├── 02-prd/                           # 【历史归档已作废】PRD v1~v2.4（现行见协同仓 product/prd/）
+├── 03-architecture/                  # ADR-001/002、环境隔离、双环境配置（system-architecture-design v1.5 含历史横幅）
+├── 04-baseline-data/                 # 215 节点 JSON 基线 ＋ 历史 347 节点旧产物
+├── 05-verification/                  # 自动化测试、专项安全加固与 DEC-005 验证报告
+├── 06-collaboration/                 # 【2026-12-02 已冻结只读】见 06-collaboration/README.md
+├── 07-contracts/                     # B6 自动生成第 6 章数据与存储契约（只读）
+└── 99-session-handoff/               # 非权威跨会话交接指针（tech/ 与 expert/ 互不越界）
 ```
 
-## 三、PRD 产品需求文档：`02-prd/`
+---
 
-| 文件 | 用途与当前定位 |
-| :--- | :--- |
-| `PRD_v2.4_基线冻结版.md` | **当前需求阅读版本**。v2.3 通过全部静态校验与执行阻断修复后冻结升版而来，是技术基线搭建与前端原型开发的当前需求基线。包含角色、功能、任务发生实例、证据链、数据规则、页面和验收要求。由 `scripts/generate_prd.py` 生成，不直接手工修改 |
-| `PRD_版本演进说明_v1.0至v2.4.md` | **产品团队交接用版本演进说明**。还原 v1.0→v2.4 每版的问题、修改原因与复审结论，并列出需要产品团队确认的业务决策类修改与异议渠道 |
-| `PRD_v2.2_评审整改中.md` | 历史版本。引入节点唯一身份、原始数据溯源和业务准入状态，供追踪整改过程。v2.3 已冻结升版为 v2.4，其快照可从 Git 提交记录追溯 |
-| `PRD_v2.1_评审闭环版.md` | 历史版本。首次针对第三方审查进行集中整改，供差异对照 |
-| `PRD_v2.0_架构对齐版.md` | 历史版本。用于产品需求与平台/租户/小程序架构对齐 |
-| `PRD_v1.0_正式版.md` | 初始 PRD，作为原始需求和历史问题对照，不作为当前开发依据 |
+## 三、历史目录只读与冻结红线
 
-阅读规则：新需求开发默认阅读 v2.4 基线冻结版；旧版本仅用于理解变更原因。发现 v2.4 与原型或真实业务冲突时，应通过受控变更（GitHub Issue/PR + 决策记录）和生成器修订，而不是从历史版本复制规则。历史 PRD 中可能保留原作者机器的 `file://` 本地链接，这些链接仅作历史留痕，不属于仓库可访问文件，Agent 不应据此判断仓库缺件。
-
-## 四、架构与选型：`03-architecture/`
-
-| 文件 | 用途 |
-| :--- | :--- |
-| `system-architecture-design.md` | 当前总体技术架构。说明 FastapiAdmin 主骨架、RuoYi-FastAPI 能力借鉴、一后端三前端、多租户、项目权限、文件证据治理、离线采集和实施路线 |
-| `ADR-001-tenant-identity-and-authorization.md` | **当前身份权限决策基线（2026-11-22 已拍板）**。统一登录账号、租户成员与项目成员三层模型；规定企业拥有者唯一持有人、企业管理员授权、所有权原子移交和项目角色任命。其决策范围内的旧口径以本 ADR 为准 |
-| `environment-isolation-and-production-initialization.md` | **当前环境隔离与上线初始化规范（2026-11-29）**。规定 MySQL/Redis 开发测试命名、配置凭证边界、测试到生产的唯一晋升路径、生产空库初始化及未授权禁止事项；明确生产尚未初始化 |
-| `dual-environment-configuration-design.md` | **当前双环境配置结构设计**。盘点 Settings 配置域，规定 dev/prod 配置来源与加载优先级、Git 跟踪边界、compose 与后端加载差异、前端公开值、秘密生命周期和验证路径；结构设计完成，生产配置实例未创建 |
-| `rbac-framework-comparison-report.md` | 框架选型及源码核验报告。用于理解技术选型过程、权限模型和版本锁定依据；其中涉及版本与能力的结论应结合锁定源码复核 |
-
-新增技术选型时，应先检查现有架构，不得绕开技术负责人另行决定数据库、前端、移动端或证据存储方案。涉及账号、租户授权、企业拥有者或项目任命时，必须先核对 ADR-001。
-
-## 五、历史协作归档：`06-collaboration/`【2026-12-02 已冻结只读】
-
-> **冻结说明**：自独立协同仓 `wdgc-supervision-evidence-collab` 建立后，本目录已于 **2026-12-02** 整体冻结为只读历史归档（详情与新入口分流见 [`06-collaboration/README.md`](./06-collaboration/README.md)）：严禁新增文件或继续更新 `work-orders-2026-11-19.md`；跨团队需求/看板请查协同仓，技术与专家各自跨会话续接请使用 [`99-session-handoff/`](./99-session-handoff/README.md)。
-
-| 文件 | 用途 |
-| :--- | :--- |
-| `team-collaboration-and-delivery-workflow.md` | 产品、技术、测试和专家评审团队的正式协作规则。规定并行开发、变更沟通、原型交接、字段分类、数据库/API 迭代、测试介入、专家评审和 GitHub 交付方式 |
-| `租户身份与权限体系-产品PRD交接说明-2026-11-22.md` | **供第三方评审整合的产品向素材草案，非直接产品任务书**。将 ADR-001 转换为角色术语、权限规则、核心流程、异常场景及 PRD 素材；技术实现与验收完成后交第三方评审，由评审形成正式推进文档、统一口径和产品交接文件 |
-| `致第三方评审-B0身份权限实施回复与复审提请-2026-11-24.md` | **技术团队致第三方评审的回复**：B0/ADR-001 实施完成与验证事实、内部独立评审与正式复审的区分、数据不阻塞口径、待拍板项；提请正式 E 复审并整合形成专业推进文档、统一开发口径与产品交接文件 |
-| `协同分发与状态同步单-2026-11-24.md` | **项目负责人协同 runbook**：成果可见性（分支未推送）硬问题、需对外协同 vs 内部并行清单、送评审→评审件转产品两步分发顺序、推送策略 |
-| `专业推进文档与统一开发口径-2026-11-25.md` | **第三方评审整合发布的统一口径**：7 角色体系、身份三层与不变量、合并 main 门禁与开发顺序、各方下一步；技术/产品/项目负责人共同遵守，取代分别推断 |
-| `产品交接-租户身份与权限体系-2026-11-25.md` | **第三方评审发布的产品交接件（自包含）**：PRD 第一段（租户/权限/项目核心章节）正式依据，产品团队现在可开工；第二段等 B1/B6 |
-| `致第三方评审-C1C3修复复验提请-2026-11-26.md` | **技术团队致第三方评审的快速复验提请**：C1~C3＋F-03/F-04 修复与内部 Slow 复核 Approve、验证证据（658/51）；复验通过后合并 main 进 B1 |
-
-所有团队开始任务前应阅读协作规则文件。它同时明确：允许当前阶段开发，不等于允许直接全量上线。技术团队不直接以上述素材指导产品团队；产品团队以第三方评审整合、项目负责人分发的正式文件为准。
-
-## 六、业务与技术验证：`05-verification/`
-
-| 文件 | 用途 |
-| :--- | :--- |
-| `business-source-review-checklist.md` | 源数据业务校审工作清单。用于组织业务专家确认风险等级、适用范围、采集介质、关联单据、原始内容错配及版本签认 |
-| `technical-poc-verification-checklist.md` | 真机与云服务 PoC 工作清单。覆盖相机、离线、续传、时钟、哈希、WORM、双租户、法定履职、性能和合规证据 |
-| `fastapiadmin-baseline-acceptance.md` | FastapiAdmin 原生技术基线实测记录。覆盖固定源码导入、自动化测试、MySQL/Redis、登录、权限、CRUD、代理和移动 H5 验收 |
-
-上述两份 `*-checklist.md` 是**待执行工作模板**，不是已完成验证的证明；实际结果应另附签认记录、日志、截图、测试报告和证据链接。`fastapiadmin-baseline-acceptance.md` 则是已完成的本机原生基线实测记录，两者不得混用。
-
-## 七、机器可读基线：`04-baseline-data/`
-
-| 文件 | 用途 | 是否生成 |
-| :--- | :--- | :--- |
-| `hazard_nodes_seed.json` | 347 条课题采集基线、节点唯一身份、原始行级溯源、风险等级和校审状态 | 是 |
-| `source_review_decisions.json` | 人工校审决定输入，按 `(node_uid, issue_type, source_fingerprint)` 关联并保留审核记录 | 否（人工维护） |
-| `metadata_and_forms_dictionary.json` | 24 个标准字段、内部扩展列及 F01～F05 表单映射 | 是 |
-| `source_data_review_log.json` | 原始材料待审事项及审核结果台账 | 是 |
-| `validation_report.json` | 结构状态、源数据校审状态和业务准入状态 | 是 |
-| `prd_consistency_report.json` | PRD、架构、示例和字典的一致性检查结果及实际检查项 | 是 |
-
-注意：这些文件由脚本生成。人工业务校审结果需要独立、受版本控制的输入和合并机制，不能直接依赖会被重新生成的输出文件保存人工结论。
-
-## 八、原始材料：`00-source-materials/`
-
-该目录保存课题研究和履约模板原件，是需求溯源依据，不等同于现行法规原文或已经审定的企业标准。原始空白、错误和冲突应通过校审记录处理，不直接篡改原件。
-
-| 文件 | 用途 |
-| :--- | :--- |
-| `危大工程监理履职数字化证据链构建与应用研究（研究报告初稿）.docx` | 课题背景、研究方法、履职证据链思路、采集与存储建议的主要来源 |
-| `危大工程监理履约记录表.xlsx` | 履约总表、巡视、旁站、整改报告和验收等原始表单结构及填写说明 |
-| `附录A-1基坑工程监理影像采集清单.docx` | 基坑工程采集节点来源 |
-| `附录A-2模板工程及支撑体系监理影像采集清单.docx` | 模板及支撑体系采集节点来源，包含需校审的原始内容错配 |
-| `附录A-3起重吊装及起重机械安装拆卸工程监理影像采集清单.docx` | 起重吊装及起重机械安拆采集节点来源 |
-| `附录A-4脚手架工程监理影像采集清单.docx` | 各类脚手架、吊篮和卸料平台等子类别采集节点来源 |
-| `附录A-5拆除工程监理影像采集清单.docx` | 拆除工程采集节点来源 |
-| `附录A-6暗挖工程监理影像采集清单.docx` | 暗挖工程采集节点来源 |
-| `附录A-7建筑幕墙安装工程监理影像采集清单.docx` | 建筑幕墙安装采集节点来源 |
-| `附录A-8钢结构、网架和索膜结构安装工程影像采集清单.docx` | 钢结构、网架和索膜结构采集节点来源 |
-| `附录A-9人工挖孔桩工程监理影像采集清单.docx` | 人工挖孔桩采集节点来源 |
-| `附录A-10水下作业工程监理影像采集清单.docx` | 水下作业采集节点来源 |
-| `附录A-11装配式建筑混凝土预制构件安装工程监理影像.docx` | 装配式预制构件安装采集节点来源 |
-| `附录B 标准化数据字段表.docx` | 24 个标准编号字段的原始业务定义 |
-| `附录C 文件名与存储规则示例.docx` | 原始文件命名、目录和留存规则示例 |
-
-第 12 类通用应急内容来自研究报告相关章节，不对应独立 A-12 文件。当前 347 条记录由 11 类专业清单 342 条和通用应急 5 条组成。
-
-## 九、历史评审：`01-review-reports/`
-
-评审报告用于理解决策和整改过程，不替代当前 PRD、架构或代码。后续开发 Agent 不应把历史评审中的中间判断当成当前规则。
-
-| 文件 | 内容 |
-| :--- | :--- |
-| `document-feasibility-review-2026-11-12.md` | 首次对原始材料、PRD v1/v2、架构和框架选型进行可行性审查 |
-| `prd-v2.1-follow-up-review-2026-11-14.md` | 对 PRD v2.1 的整改复审 |
-| `prd-v2.2-follow-up-review-2026-11-15.md` | 对 PRD v2.2、节点唯一身份和源数据处理的复审 |
-| `prd-v2.3-github-follow-up-review-2026-11-15.md` | 首次基于 GitHub v2.3 基线进行表号、架构和示例复核 |
-| `prd-v2.3-v1.4-follow-up-review-2026-11-15.md` | 对架构 v1.4 和 CI 增强版本的复审 |
-| `prd-v2.3-ci-v1.5-follow-up-review-2026-11-15.md` | 对静态契约、示例命名和逐示例 CI 校验的复审 |
-| `prd-v2.3-business-poc-checklists-review-2026-11-15.md` | 对业务校审、PoC 清单、校审结果持久化和综合准入门控的复查 |
-
-新的评审报告继续放入本目录，并在文件名中体现评审对象和日期。
-
-## 十、生成与校验脚本：`../scripts/`
-
-| 文件 | 用途 |
-| :--- | :--- |
-| `generate_baseline_data.py` | 从原始 Word/Excel 生成节点、字段字典、校审台账和准入报告 |
-| `generate_prd.py` | 从基线和字典生成当前 PRD（v2.4 基线冻结版）到 `docs/02-prd/` |
-| `validate_prd_consistency.py` | 校验 PRD、架构、节点、示例、命名和关键规则一致性 |
-
-统一执行方式：
-
-```bash
-python3 scripts/generate_baseline_data.py
-python3 scripts/generate_prd.py
-python3 scripts/validate_prd_consistency.py
-```
-
-执行后必须检查生成结果和 Git 差异。校验具体数量以 `04-baseline-data/prd_consistency_report.json` 为准，不在多个文档中手工维护固定数字。
-
-## 十一、不同角色的阅读路线
-
-### 产品负责人
-
-1. 当前 PRD v2.4 基线冻结版；
-2. 协作与交付规则；
-3. 原始履约表及研究报告；
-4. 业务校审清单；
-5. 与当前变更相关的评审报告。
-
-### 技术负责人及后端开发
-
-1. 当前 PRD v2.4 基线冻结版；
-2. 总体架构和框架选型；
-3. 机器可读字段与节点基线；
-4. 协作规则中的数据模型、API 和迁移要求；
-5. 技术 PoC 清单。
-
-数据库字段和 API 由技术团队主导设计；遇到业务含义不明确时，向产品和业务专家提出具体问题，不直接猜测。
-
-### 前端及移动端开发
-
-1. 当前 PRD 的角色、功能和页面章节；
-2. 协作规则中的原型交接和 API 联调要求；
-3. 原型工程及 Mock 数据；
-4. 当前 OpenAPI 或接口契约形成后，以契约为联调依据；
-5. 技术 PoC 中与相机、离线和上传相关的部分。
-
-### 测试团队
-
-1. 当前 PRD 验收章节；
-2. 协作规则中的测试协同和缺陷分级；
-3. 技术 PoC 清单；
-4. 数据模型、API 和真实页面形成后的行为契约；
-5. 历史评审中涉及权限、证据链和法定流程的风险项。
-
-### 专家评审团队
-
-1. 当前 PRD 与架构，而非旧版本；
-2. 原始材料与最新基线；
-3. 当前真实代码、测试和 PoC 证据；
-4. 本目录中的历史报告，仅用于避免重复提出已解决问题。
-
-## 十二、文档维护规则
-
-1. 新增文档必须放入对应目录，并在本 README 中登记用途；
-2. 当前有效版本与历史版本必须明确区分；
-3. 生成文件不直接手改，应修改原始输入或生成器；
-4. 移动文件时必须同步修正脚本、README 和跨文档链接；
-5. 临时沟通材料不属于正式基线，需要长期保留时应整理为正式文档后归档；
-6. 评审报告保留历史判断，不回写为当前需求；
-7. 后续形成数据库、OpenAPI、真实前后端工程和测试报告后，应在根 README 与本文件中增加对应入口；
-8. 所有变更通过 GitHub 留痕，具体协作方式见 `06-collaboration/team-collaboration-and-delivery-workflow.md`。
+1. **`06-collaboration/`（2026-12-02 冻结）**：跨团队协同、PRD 评审与里程碑看板已全面迁移至独立协同仓 `wdgc-supervision-evidence-collab`，本目录严禁继续新增或修改。
+2. **`02-prd/` & 旧 347 节点文件（已作废）**：`PRD_v2.4_基线冻结版.md` 及 `hazard_nodes_seed.json`（347 节点/12 类）仅供历史演进溯源，严禁作为现行开发或评审口径。
+3. **`07-contracts/`（禁止手改）**：任何字段、命名、正则、留存修改必须修改 `src/backend/evidence_contract/` 后重跑 `python3 scripts/generate_prd_ch6_contract.py` 并通过 `--check` 校验。
+4. **`99-session-handoff/`（双角色物理隔离）**：仅作跨会话导读指针，严禁作为需求或架构裁定依据；技术侧仅维护 `tech/CURRENT.md`，日常工作不得读取或修改 `expert/`。

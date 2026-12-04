@@ -151,6 +151,11 @@ class Settings(BaseSettings):
     PASSWORD_MIN_LENGTH: int = 8
     PASSWORD_MAX_LENGTH: int = 32
     PASSWORD_IMPORT_DEFAULT: str = "Wdgc@123456"
+    # 安全封窗门禁（S-03）：一期禁止公网自助注册与第三方 OAuth，默认永久关闭
+    PUBLIC_REGISTER_ENABLE: bool = False
+    OAUTH_ENABLE: bool = False
+    WX_QRCODE_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    WX_QRCODE_RATE_LIMIT_MAX_ATTEMPTS: int = 10
 
     # ================================================= #
     # ***************** 第三方 OAuth 登录（可选）********* #
