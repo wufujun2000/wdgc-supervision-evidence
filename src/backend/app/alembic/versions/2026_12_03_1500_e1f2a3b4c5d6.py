@@ -174,7 +174,7 @@ def _create_project_node_tables() -> None:
         sa.ForeignKeyConstraint(
             ["baseline_version_id"],
             ["plat_node_baseline_version.id"],
-            name="fk_biz_project_node_baseline_version_id_plat_node_baseline_version",
+            name=op.f("fk_biz_project_node_baseline_version_id_plat_node_baseline_version"),
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_biz_project_node"),
