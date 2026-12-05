@@ -46,7 +46,7 @@ wdgc-supervision-evidence/
 ├── deploy/dev/                       # 开发隔离 MySQL 3307 / Redis 6380 / Nginx 8080 配置
 ├── docs/
 │   ├── README.md                     # 文档索引与历史归档说明
-│   ├── 01-review-reports/            # 第三方专项/代码/安全评审报告
+│   ├── 01-review-reports/            # 第三方专项/代码/安全评审报告（旧 PRD 评审已归档 _archive/）
 │   ├── 02-prd/                       # 【历史留档】PRD v1~v2.4（已作废）
 │   ├── 03-architecture/              # 架构设计、ADR-001/002、环境隔离与双环境配置规范
 │   ├── 04-baseline-data/             # 215 标准节点基线 JSON（standard_nodes_215_v20261130.json）与历史脚本产物

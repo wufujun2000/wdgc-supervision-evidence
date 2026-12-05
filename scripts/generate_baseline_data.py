@@ -1,7 +1,7 @@
 """
 危大工程监理履职数字化证据链系统 —— 单一事实源（SSOT）生成与真实一致性校验脚本（v1.3）
 
-对应复审报告：docs/01-review-reports/prd-v2.2-follow-up-review-2026-11-15.md
+对应复审报告：docs/01-review-reports/_archive/prd-v2.2-follow-up-review-2026-11-15.md
 核心整改：
 1. 标准字段语义严格分离：B004=legacy_node_code（原始清单业务编号，非唯一），node_uid=内部全局身份扩展；
 2. B005 风险等级仅允许 ★/△，UNSPECIFIED 仅存在于 review_status 与 raw_risk_level，不污染业务枚举；

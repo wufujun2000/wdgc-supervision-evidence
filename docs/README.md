@@ -23,7 +23,7 @@
 docs/
 ├── README.md                         # 本索引文档
 ├── 00-source-materials/              # 【只读参考】课题组原始文稿，禁绕过 baseline 直抄
-├── 01-review-reports/                # 第三方专题/代码/安全评审报告（含 E-review 2026-12-03）
+├── 01-review-reports/                # 第三方代码/安全/架构评审报告（旧 PRD 评审已归档 _archive/，见其 README）
 ├── 02-prd/                           # 【历史归档已作废】PRD v1~v2.4（现行见协同仓 product/prd/）
 ├── 03-architecture/                  # ADR-001/002、环境隔离、双环境配置（system-architecture-design v1.5 含历史横幅）
 ├── 04-baseline-data/                 # 215 节点 JSON 基线 ＋ 历史 347 节点旧产物
@@ -41,3 +41,4 @@ docs/
 2. **`02-prd/` & 旧 347 节点文件（已作废）**：`PRD_v2.4_基线冻结版.md` 及 `hazard_nodes_seed.json`（347 节点/12 类）仅供历史演进溯源，严禁作为现行开发或评审口径。冻结说明见 [02-prd/README.md](./02-prd/README.md)，并已由根目录 `.rgignore` 屏蔽 Agent 检索。
 3. **`07-contracts/`（禁止手改）**：任何字段、命名、正则、留存修改必须修改 `src/backend/evidence_contract/` 后重跑 `python3 scripts/generate_prd_ch6_contract.py` 并通过 `--check` 校验。
 4. **`99-session-handoff/`（双角色物理隔离）**：仅作跨会话导读指针，严禁作为需求或架构裁定依据；技术侧仅维护 `tech/CURRENT.md`，日常工作不得读取或修改 `expert/`。
+5. **`01-review-reports/_archive/`（2026-12-05 归档）**：PRD v1~v2.5 时期 10 份旧评审报告已作废归档并由 `.rgignore` 屏蔽 Agent 检索，索引见 [01-review-reports/README.md](./01-review-reports/README.md)。
