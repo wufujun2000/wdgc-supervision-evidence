@@ -1,227 +1,218 @@
-<!-- 平台域「标准节点库」：基线版本列表 + 复制已发布版本为草稿 + 批量标注 min_duty_role（DEC-005 §五） -->
+<!-- 平台域「标准节点库」：左 FaSidePanel 基线版本 + 右 FaSearchBar 单行可展开筛选 + FaTableHeader 节点批量定标 -->
 <template>
-  <div class="fa-full-height flex flex-col gap-3">
-    <ElAlert
-      type="warning"
-      :closable="false"
-      show-icon
-      title="DEC-005 §五 / 上线门禁 G-01：后端严禁隐式兜底 SA（未标 min_duty_role 实例化返回 409）。请先复制已发布版本生成草稿，再批量定标 SA / SP / SZ 并发布。"
-    />
+  <div class="fa-full-height node-library-page">
+    <FaWorkbench :side-width="340">
+      <template #side>
+        <FaSidePanel title="基线版本" class="version-side-panel">
+          <template #actions>
+            <div class="flex items-center gap-1">
+              <ElButton
+                v-if="checkPerm('module_platform:node_library:create')"
+                type="primary"
+                size="small"
+                plain
+                @click="openCreateDraft"
+              >
+                新建草稿
+              </ElButton>
+              <ElButton size="small" :loading="versionsLoading" @click="loadVersions">刷新</ElButton>
+            </div>
+          </template>
 
-    <!-- 基线版本列表 -->
-    <ElCard shadow="never">
-      <template #header>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <span class="font-medium">标准节点基线版本</span>
-            <ElTag size="small" type="info">共 {{ versions.length }} 个版本</ElTag>
-          </div>
-          <div class="flex items-center gap-2">
-            <ElButton
-              v-if="checkPerm('module_platform:node_library:create')"
-              type="primary"
-              @click="openCreateDraft"
-            >
-              新建空草稿
-            </ElButton>
-            <ElButton :loading="versionsLoading" @click="loadVersions">刷新</ElButton>
-          </div>
-        </div>
-      </template>
-
-      <ElTable
-        v-loading="versionsLoading"
-        :data="versions"
-        border
-        highlight-current-row
-        :row-class-name="versionRowClassName"
-        @row-click="handleVersionRowClick"
-      >
-        <ElTableColumn prop="version_code" label="版本编码" min-width="150" show-overflow-tooltip />
-        <ElTableColumn prop="name" label="版本名称" min-width="200" show-overflow-tooltip />
-        <ElTableColumn label="状态" width="96" align="center">
-          <template #default="{ row }">
-            <FaStatusTag
-              :type="row.status === 1 ? 'success' : row.status === 0 ? 'warning' : 'info'"
-              :label="row.status === 1 ? '已发布' : row.status === 0 ? '草稿' : '已归档'"
-            />
-          </template>
-        </ElTableColumn>
-        <ElTableColumn label="启用节点" width="96" align="center">
-          <template #default="{ row }">{{ row.current_node_count }}</template>
-        </ElTableColumn>
-        <ElTableColumn label="已标 / 未标 min_duty_role" min-width="170" align="center">
-          <template #default="{ row }">
-            <span>{{ row.labeled_count }}</span>
-            <span class="mx-1 text-g-400">/</span>
-            <ElTag v-if="row.unlabeled_count > 0" type="danger" size="small">
-              未标 {{ row.unlabeled_count }}
-            </ElTag>
-            <ElTag v-else type="success" size="small">全标齐</ElTag>
-          </template>
-        </ElTableColumn>
-        <ElTableColumn prop="source_basis" label="来源依据" min-width="180" show-overflow-tooltip />
-        <ElTableColumn label="发布时间" width="170" align="center">
-          <template #default="{ row }">
-            {{ row.published_time ? formatDateTime(row.published_time) : "—" }}
-          </template>
-        </ElTableColumn>
-        <ElTableColumn label="操作" width="220" align="center" fixed="right">
-          <template #default="{ row }">
-            <ElButton
-              v-if="row.status === 1 && checkPerm('module_platform:node_library:create')"
-              link
-              type="primary"
-              size="small"
-              @click.stop="openClone(row as BaselineVersionItem)"
-            >
-              复制为新草稿
-            </ElButton>
-            <ElButton
-              v-if="row.status === 0 && checkPerm('module_platform:node_library:publish')"
-              link
-              type="success"
-              size="small"
-              @click.stop="handlePublish(row as BaselineVersionItem)"
-            >
-              发布版本
-            </ElButton>
-            <ElButton link type="info" size="small" @click.stop="selectVersion(row as BaselineVersionItem)">
-              查看节点
-            </ElButton>
-          </template>
-        </ElTableColumn>
-        <template #empty>
-          <div class="py-6 text-center text-xs text-g-500">
-            <p class="mb-1 text-sm font-medium text-g-700">暂无标准节点基线版本</p>
+          <div v-if="!versions.length && !versionsLoading" class="version-empty">
+            <p class="font-medium text-g-700 mb-1">暂无标准节点基线版本</p>
             <p>
               开发测试环境可执行
               <code>scripts/seed_test_baseline_v09.py --env dev --execute --confirm wdgc_supervision_test</code>
-              初始化 <code>v0.9-test-sa</code>（215 条全标 SA）；正式生产上线须按门禁 G-01 录入经负责人签认的正式基线。
+              初始化 <code>v0.9-test-sa</code>；正式生产须按门禁 G-01 录入经负责人签认的正式基线。
             </p>
           </div>
-        </template>
-      </ElTable>
-    </ElCard>
 
-    <!-- 当前版本节点列表与批量定标 -->
-    <ElCard v-if="currentVersion" shadow="never" class="flex-1">
-      <template #header>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <span class="font-medium">
-              节点清单 · {{ currentVersion.version_code }}（{{ currentVersion.name }}）
-            </span>
-            <FaStatusTag
-              :type="isDraft ? 'warning' : currentVersion.status === 1 ? 'success' : 'info'"
-              :label="isDraft ? '草稿可编辑' : '已发布只读'"
-            />
+          <div
+            v-for="row in versions"
+            :key="row.id"
+            class="version-row"
+            :class="{ 'is-active': currentVersion?.id === row.id }"
+            @click="selectVersion(row)"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="version-code truncate">{{ row.version_code }}</span>
+              <FaStatusTag
+                :type="row.status === 1 ? 'success' : row.status === 0 ? 'warning' : 'info'"
+                :label="row.status === 1 ? '已发布' : row.status === 0 ? '草稿' : '已归档'"
+              />
+            </div>
+            <div class="version-name truncate" :title="row.name">{{ row.name }}</div>
+            <div class="mt-1.5 flex items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-1.5 text-g-500">
+                <span>{{ row.current_node_count }} 条</span>
+                <span>·</span>
+                <ElTag v-if="row.unlabeled_count > 0" type="danger" size="small">
+                  未标 {{ row.unlabeled_count }}
+                </ElTag>
+                <ElTag v-else type="success" size="small">全标齐</ElTag>
+              </div>
+              <div class="flex items-center gap-1" @click.stop>
+                <ElButton
+                  v-if="row.status === 1 && checkPerm('module_platform:node_library:create')"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="openClone(row)"
+                >
+                  复制草稿
+                </ElButton>
+                <ElButton
+                  v-if="row.status === 0 && checkPerm('module_platform:node_library:publish')"
+                  link
+                  type="success"
+                  size="small"
+                  @click="handlePublish(row)"
+                >
+                  发布
+                </ElButton>
+              </div>
+            </div>
           </div>
-          <span class="text-xs text-g-500">当前筛选结果：{{ nodes.length }} 条</span>
-        </div>
+        </FaSidePanel>
       </template>
 
-      <!-- 筛选栏 -->
-      <div class="mb-3 flex flex-wrap items-center gap-2">
-        <ElSelect v-model="filters.category_code" placeholder="危大类(01~11)" clearable class="w-40">
-          <ElOption v-for="c in CATEGORY_OPTIONS" :key="c.value" :label="c.label" :value="c.value" />
-        </ElSelect>
-        <ElSelect v-model="filters.stage_code" placeholder="阶段" clearable class="w-32">
-          <ElOption label="01 施工准备" value="01" />
-          <ElOption label="02 施工过程" value="02" />
-          <ElOption label="03 验收阶段" value="03" />
-        </ElSelect>
-        <ElSelect v-model="filters.capture_mode" placeholder="形态" clearable class="w-28">
-          <ElOption label="V 音视频+照" value="V" />
-          <ElOption label="P 仅照片" value="P" />
-        </ElSelect>
-        <ElSelect v-model="filters.min_duty_role" placeholder="最低履职角色" clearable class="w-40">
-          <ElOption label="未标注 (NULL)" value="UNLABELED" />
-          <ElOption label="SA 监理员" value="SA" />
-          <ElOption label="SP 专监" value="SP" />
-          <ElOption label="SZ 总监" value="SZ" />
-        </ElSelect>
-        <ElInput
-          v-model="filters.keyword"
-          placeholder="搜索编号(A-1-1)或工序名"
-          clearable
-          class="w-52"
-          @keyup.enter="handleSearchNodes"
-        />
-        <ElButton type="primary" :loading="nodesLoading" @click="handleSearchNodes">查询</ElButton>
-        <ElButton @click="resetNodeFilters">重置</ElButton>
-      </div>
-
-      <!-- 草稿批量标注工具栏 / 只读提醒 -->
-      <div
-        v-if="isDraft && checkPerm('module_platform:node_library:update')"
-        class="mb-3 flex flex-wrap items-center gap-3 rounded bg-amber-50/70 px-3 py-2"
-      >
-        <span class="text-sm">已勾选 {{ selectedNodeCodes.length }} 项</span>
-        <ElSelect v-model="batchRole" placeholder="选择目标 min_duty_role" class="w-44">
-          <ElOption label="SA（监理员起）" value="SA" />
-          <ElOption label="SP（专监起）" value="SP" />
-          <ElOption label="SZ（仅总监）" value="SZ" />
-          <ElOption label="清空为未标注 (NULL)" value="__CLEAR__" />
-        </ElSelect>
-        <ElButton
-          type="primary"
-          :disabled="selectedNodeCodes.length === 0 || !batchRole"
-          :loading="batchSubmitting"
-          @click="submitBatchDutyRole"
+      <div class="fa-card node-main-card">
+        <div
+          v-if="!currentVersion"
+          class="flex-1 flex flex-col items-center justify-center h-full text-gray-400 select-none"
         >
-          批量设置角色
-        </ElButton>
-      </div>
-      <div v-else class="mb-3 rounded bg-slate-50 px-3 py-2 text-xs text-g-500">
-        当前版本已发布/归档，节点行只读不可修改；如需调整 min_duty_role，请点击上方「复制为新草稿」。
-      </div>
+          <p class="text-sm">请从左侧选择一个标准节点基线版本</p>
+          <p class="text-xs mt-1 opacity-70">
+            DEC-005 §五：后端未标 min_duty_role 拒收（409），支持复制已发布版本为新草稿后批量定标
+          </p>
+        </div>
 
-      <ElTable
-        v-loading="nodesLoading"
-        :data="nodes"
-        border
-        max-height="520"
-        row-key="node_code"
-        @selection-change="handleSelectionChange"
-      >
-        <ElTableColumn type="selection" width="48" :selectable="() => isDraft" />
-        <ElTableColumn prop="node_code" label="节点编号" width="110" />
-        <ElTableColumn prop="category_code" label="危大类" width="84" align="center" />
-        <ElTableColumn prop="stage_code" label="阶段" width="80" align="center" />
-        <ElTableColumn prop="capture_mode" label="形态" width="76" align="center">
-          <template #default="{ row }">
-            <ElTag size="small" :type="row.capture_mode === 'V' ? 'warning' : 'info'">
-              {{ row.capture_mode }}
-            </ElTag>
-          </template>
-        </ElTableColumn>
-        <ElTableColumn prop="process_name" label="工序 / 节点名称" min-width="240" show-overflow-tooltip />
-        <ElTableColumn label="最低履职角色 (min_duty_role)" width="190" align="center">
-          <template #default="{ row }">
-            <ElSelect
-              v-if="isDraft && checkPerm('module_platform:node_library:update')"
-              :model-value="row.min_duty_role ?? undefined"
-              placeholder="未标注"
-              clearable
-              size="small"
-              class="w-36"
-              @change="(val: unknown) => handleSingleDutyRoleChange(row as StandardNodeItem, val)"
+        <div v-else class="flex flex-col h-full min-w-0 min-h-0">
+          <!-- 标准单行可展开查询栏（对齐 user/role/dict 等页面） -->
+          <FaSearchBar
+            v-show="showSearchBar"
+            v-model="filters"
+            :items="nodeSearchItems"
+            :span="6"
+            :is-expand="false"
+            :show-expand="true"
+            :show-reset="true"
+            :show-search="true"
+            :default-expanded="false"
+            @search="handleSearchNodes"
+            @reset="resetNodeFilters"
+          />
+
+          <ElCard class="fa-table-card" :style="{ 'margin-top': showSearchBar ? '12px' : '0' }">
+            <FaTableHeader
+              v-model:showSearchBar="showSearchBar"
+              layout="search,refresh,fullscreen"
+              :loading="nodesLoading"
+              @refresh="handleSearchNodes"
             >
-              <ElOption label="SA 监理员" value="SA" />
-              <ElOption label="SP 专监" value="SP" />
-              <ElOption label="SZ 总监" value="SZ" />
-            </ElSelect>
-            <template v-else>
-              <ElTag v-if="row.min_duty_role" size="small" type="primary">
-                {{ row.min_duty_role }}
-              </ElTag>
-              <ElTag v-else size="small" type="danger">未标注</ElTag>
-            </template>
-          </template>
-        </ElTableColumn>
-      </ElTable>
-    </ElCard>
+              <template #left>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-medium text-sm">{{ currentVersion.version_code }}</span>
+                  <FaStatusTag
+                    :type="isDraft ? 'warning' : currentVersion.status === 1 ? 'success' : 'info'"
+                    :label="isDraft ? '草稿可编辑' : '已发布只读'"
+                  />
+                  <span class="text-xs text-g-500">筛选 {{ nodes.length }} 条</span>
+
+                  <template v-if="isDraft && checkPerm('module_platform:node_library:update')">
+                    <ElDivider direction="vertical" />
+                    <span class="text-xs text-g-600">已选 {{ selectedNodeCodes.length }} 项</span>
+                    <ElSelect
+                      v-model="batchRole"
+                      placeholder="目标 min_duty_role"
+                      size="small"
+                      style="width: 176px"
+                    >
+                      <ElOption label="SA（监理员起）" value="SA" />
+                      <ElOption label="SP（专监起）" value="SP" />
+                      <ElOption label="SZ（仅总监）" value="SZ" />
+                      <ElOption label="清空为未标注 (NULL)" value="__CLEAR__" />
+                    </ElSelect>
+                    <ElButton
+                      type="primary"
+                      size="small"
+                      :disabled="selectedNodeCodes.length === 0 || !batchRole"
+                      :loading="batchSubmitting"
+                      @click="submitBatchDutyRole"
+                    >
+                      批量设置角色
+                    </ElButton>
+                  </template>
+
+                  <template
+                    v-else-if="
+                      currentVersion.status === 1 && checkPerm('module_platform:node_library:create')
+                    "
+                  >
+                    <ElDivider direction="vertical" />
+                    <ElButton type="primary" size="small" plain @click="openClone(currentVersion)">
+                      复制为新草稿以定标
+                    </ElButton>
+                  </template>
+                </div>
+              </template>
+            </FaTableHeader>
+
+            <ElTable
+              v-loading="nodesLoading"
+              :data="nodes"
+              border
+              height="100%"
+              class="mt-3 flex-1"
+              row-key="node_code"
+              @selection-change="handleSelectionChange"
+            >
+              <ElTableColumn type="selection" width="48" :selectable="() => isDraft" />
+              <ElTableColumn prop="node_code" label="节点编号" width="110" />
+              <ElTableColumn prop="category_code" label="危大类" width="84" align="center" />
+              <ElTableColumn prop="stage_code" label="阶段" width="80" align="center" />
+              <ElTableColumn prop="capture_mode" label="形态" width="76" align="center">
+                <template #default="{ row }">
+                  <ElTag size="small" :type="row.capture_mode === 'V' ? 'warning' : 'info'">
+                    {{ row.capture_mode }}
+                  </ElTag>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                prop="process_name"
+                label="工序 / 节点名称"
+                min-width="240"
+                show-overflow-tooltip
+              />
+              <ElTableColumn label="最低履职角色 (min_duty_role)" width="180" align="center">
+                <template #default="{ row }">
+                  <ElSelect
+                    v-if="isDraft && checkPerm('module_platform:node_library:update')"
+                    :model-value="row.min_duty_role ?? undefined"
+                    placeholder="未标注"
+                    clearable
+                    size="small"
+                    style="width: 136px"
+                    @change="(val: unknown) => handleSingleDutyRoleChange(row as StandardNodeItem, val)"
+                  >
+                    <ElOption label="SA 监理员" value="SA" />
+                    <ElOption label="SP 专监" value="SP" />
+                    <ElOption label="SZ 总监" value="SZ" />
+                  </ElSelect>
+                  <template v-else>
+                    <ElTag v-if="row.min_duty_role" size="small" type="primary">
+                      {{ row.min_duty_role }}
+                    </ElTag>
+                    <ElTag v-else size="small" type="danger">未标注</ElTag>
+                  </template>
+                </template>
+              </ElTableColumn>
+            </ElTable>
+          </ElCard>
+        </div>
+      </div>
+    </FaWorkbench>
 
     <!-- 新建空草稿弹窗 -->
     <FaDialog
@@ -286,9 +277,10 @@ import NodeLibraryAPI, {
   type DutyRoleValue,
   type StandardNodeItem,
 } from "@/api/module_platform/nodeLibrary";
+import FaSearchBar, { type SearchFormItem } from "@/components/forms/fa-search-bar/index.vue";
+import FaTableHeader from "@/components/tables/fa-table-header/index.vue";
 import { confirmAction } from "@/hooks/core/useConfirm";
 import { checkPerm } from "@/utils/checkPerm";
-import { formatDateTime } from "@utils";
 import { ElMessage } from "element-plus";
 
 defineOptions({
@@ -310,6 +302,25 @@ const CATEGORY_OPTIONS = [
   { value: "11", label: "11 装配式安装" },
 ] as const;
 
+const STAGE_OPTIONS = [
+  { value: "01", label: "01 施工准备" },
+  { value: "02", label: "02 施工过程" },
+  { value: "03", label: "03 验收阶段" },
+] as const;
+
+const CAPTURE_MODE_OPTIONS = [
+  { value: "V", label: "V 音视频+照" },
+  { value: "P", label: "P 仅照片" },
+] as const;
+
+const DUTY_ROLE_FILTER_OPTIONS = [
+  { value: "UNLABELED", label: "未标注 (NULL)" },
+  { value: "SA", label: "SA 监理员" },
+  { value: "SP", label: "SP 专监" },
+  { value: "SZ", label: "SZ 总监" },
+] as const;
+
+const showSearchBar = ref(true);
 const versions = ref<BaselineVersionItem[]>([]);
 const versionsLoading = ref(false);
 const currentVersion = ref<BaselineVersionItem | null>(null);
@@ -328,11 +339,52 @@ const filters = ref<{
   capture_mode?: "V" | "P";
   min_duty_role?: DutyRoleFilter;
   keyword?: string;
-}>({});
+}>({
+  category_code: undefined,
+  min_duty_role: undefined,
+  keyword: undefined,
+  stage_code: undefined,
+  capture_mode: undefined,
+});
 
-function versionRowClassName({ row }: { row: Record<string, unknown> }) {
-  return currentVersion.value?.id === row.id ? "cursor-pointer bg-blue-50/60" : "cursor-pointer";
-}
+// 默认收起时仅展示前 3 个常用项（1 行完结），点「展开」显示阶段与形态
+const nodeSearchItems = computed<SearchFormItem[]>(() => [
+  {
+    label: "危大类",
+    key: "category_code",
+    type: "select",
+    props: { placeholder: "全部(01~11)", options: CATEGORY_OPTIONS, clearable: true },
+    span: 6,
+  },
+  {
+    label: "履职角色",
+    key: "min_duty_role",
+    type: "select",
+    props: { placeholder: "全部角色", options: DUTY_ROLE_FILTER_OPTIONS, clearable: true },
+    span: 6,
+  },
+  {
+    label: "关键字",
+    key: "keyword",
+    type: "input",
+    props: { placeholder: "编号(A-1-1)或工序名", clearable: true },
+    span: 6,
+  },
+  {
+    label: "施工阶段",
+    key: "stage_code",
+    type: "select",
+    props: { placeholder: "全部阶段", options: STAGE_OPTIONS, clearable: true },
+    span: 6,
+  },
+  {
+    label: "采集形态",
+    key: "capture_mode",
+    type: "select",
+    props: { placeholder: "全部形态", options: CAPTURE_MODE_OPTIONS, clearable: true },
+    span: 6,
+  },
+]);
 
 async function loadVersions() {
   versionsLoading.value = true;
@@ -358,10 +410,6 @@ async function selectVersion(version: BaselineVersionItem) {
   currentVersion.value = version;
   selectedNodeCodes.value = [];
   await loadNodes(version.id);
-}
-
-function handleVersionRowClick(row: Record<string, unknown>) {
-  void selectVersion(row as unknown as BaselineVersionItem);
 }
 
 async function loadNodes(versionId: number) {
@@ -393,7 +441,13 @@ function handleSearchNodes() {
 }
 
 function resetNodeFilters() {
-  filters.value = {};
+  filters.value = {
+    category_code: undefined,
+    min_duty_role: undefined,
+    keyword: undefined,
+    stage_code: undefined,
+    capture_mode: undefined,
+  };
   if (currentVersion.value) {
     void loadNodes(currentVersion.value.id);
   }
@@ -546,3 +600,54 @@ onMounted(() => {
   void loadVersions();
 });
 </script>
+
+<style lang="scss" scoped>
+.version-side-panel {
+  width: 100%;
+  height: 100%;
+}
+
+.node-main-card {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 12px 16px;
+}
+
+.version-row {
+  padding: 10px;
+  cursor: pointer;
+  border-radius: var(--fa-radius-sm, 8px);
+}
+
+.version-row + .version-row {
+  margin-top: 4px;
+}
+
+.version-row:hover {
+  background: var(--el-fill-color-light);
+}
+
+.version-row.is-active {
+  background: var(--el-color-primary-light-9);
+}
+
+.version-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.version-name {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.version-empty {
+  padding: 16px 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+</style>

@@ -20,9 +20,12 @@ const message = vi.hoisted(() => ({
 }));
 
 vi.mock("@/api/module_platform/nodeLibrary", () => ({ default: api }));
+vi.mock("@/components/forms/fa-search-bar/index.vue", () => ({ default: { template: "<div />" } }));
+vi.mock("@/components/tables/fa-table-header/index.vue", () => ({
+  default: { template: "<div><slot name='left' /><slot /></div>" },
+}));
 vi.mock("@/hooks/core/useConfirm", () => ({ confirmAction: confirm.action }));
 vi.mock("@/utils/checkPerm", () => ({ checkPerm: () => true }));
-vi.mock("@utils", () => ({ formatDateTime: (v: string) => v ?? "—" }));
 vi.mock("element-plus", () => ({ ElMessage: message }));
 
 function deferred<T>() {
@@ -95,8 +98,13 @@ async function mountPage() {
         ElTag: true,
         ElForm: true,
         ElFormItem: true,
+        ElDivider: true,
         FaDialog: true,
+        FaSearchBar: true,
+        FaSidePanel: { template: "<div><slot name='actions' /><slot /></div>" },
         FaStatusTag: true,
+        FaTableHeader: { template: "<div><slot name='left' /><slot /></div>" },
+        FaWorkbench: { template: "<div><slot name='side' /><slot /></div>" },
       },
     },
   });
