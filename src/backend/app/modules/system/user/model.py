@@ -1,10 +1,12 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.config.setting import settings
 from app.core.base_model import MappedBase, ModelMixin, UserMixin
+from app.utils.common_util import SqlalchemyUtil
 
 if TYPE_CHECKING:
     from app.modules.system.dept.model import DeptModel
@@ -87,7 +89,7 @@ class UserModel(ModelMixin, UserMixin):
     pwd_must_change: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
-        server_default=false(),
+        server_default=SqlalchemyUtil.get_boolean_server_default(settings.DATABASE_TYPE, False),
         nullable=False,
         comment="下次登录必须修改密码(初始密码/受控重置后置位)",
     )
