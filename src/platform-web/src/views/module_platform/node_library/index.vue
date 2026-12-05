@@ -91,6 +91,16 @@
             </ElButton>
           </template>
         </ElTableColumn>
+        <template #empty>
+          <div class="py-6 text-center text-xs text-g-500">
+            <p class="mb-1 text-sm font-medium text-g-700">暂无标准节点基线版本</p>
+            <p>
+              开发测试环境可执行
+              <code>scripts/seed_test_baseline_v09.py --env dev --execute --confirm wdgc_supervision_test</code>
+              初始化 <code>v0.9-test-sa</code>（215 条全标 SA）；正式生产上线须按门禁 G-01 录入经负责人签认的正式基线。
+            </p>
+          </div>
+        </template>
       </ElTable>
     </ElCard>
 

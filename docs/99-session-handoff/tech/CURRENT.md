@@ -1,15 +1,16 @@
 # 技术团队会话交接指针（CURRENT）
 
 > **维护归属**：仅限**技术开发团队 Agent** 覆写更新（专家侧严禁修改）｜**定位**：非权威导读指针（唯一真值认协同仓 `baseline/`、`STATUS.md` 与工程仓 `docs/03-architecture/`、`docs/01-review-reports/`）。  
-> **最后更新**：2026-12-05（对应工程仓 `main` `6d20d7a` ／ 协同仓 `main` `840fc6f`）
+> **最后更新**：2026-12-05（对应工程仓 `main` `b189484` ／ 协同仓 `main` `e3695ed`）
 
 ---
 
 ## 1. 当前双仓水位与主线状态
 
 - **文档治理（2026-12-04～05，已闭环）**：`docs/02-prd/` 冻结（`3762061`）、`docs/01-review-reports/_archive/` 归档及 `AGENTS.md` 第 7 条（`62d371d` / `4630f83`）均已通过专家复核并在协同仓 `STATUS.md`（`840fc6f`）闭环；`docs/06-collaboration/` 与 `docs/04-baseline-data/_archive/`（10 份旧 347 JSON）已同步归档并入 `.rgignore`（`6d20d7a`）。
+- **DEC-005 §五 / 门禁 G-01 落地（`b189484`）**：后端继续保留未标 `min_duty_role` 返 `409 NODE_DUTY_ROLE_UNLABELED` 强门禁；已补齐平台节点库 API + 菜单迁移（单头 `f2a3b4c5d6e7`）+ `platform-web` 复制草稿/批量定标页面、`scripts/seed_test_baseline_v09.py` 及 `environment-isolation-and-production-initialization.md` G-01 上线核验项；本机 `wdgc_supervision_test` 已升至 `f2a3b4c5d6e7` 并灌入 `v0.9-test-sa`（215 条全标 SA）。
 - **工程仓 `main`**：已通过第三方独立复核 [`E-review-hardening-and-dec005-prep-recheck-2026-12-04.md`](../01-review-reports/E-review-hardening-and-dec005-prep-recheck-2026-12-04.md)（`4ef4d93` · **`Approve with Minor Comments`**，0 阻塞项），将 `feat/hardening-and-dec005-prep`（`9a7afa2`）合入 `main`（`4b226f8`），并追加 1 行前向修复 `d7cf626`（迁移 `e1f2a3b4c5d6` 第 177 行外键改用 `op.f(...)` 自动截断以适配 MySQL 64 字符标识符上限）。
-- **核心基线锚点**：Alembic 单头 `e1f2a3b4c5d6`；新版 B6 契约 `2026-12-03-dec005-v2`（SSOT 指纹 `69987cc97888352a1bac8737b9b2b610ecc83f5c4ecc2ae30b3679b1d574698b`，原文 SHA256 `1de6154043a95b3c1f698794d70ed1aaada4cc6da40924b7c16b708e70d03bd9`，`--check` 零漂移）。
+- **核心基线锚点**：Alembic 单头 `f2a3b4c5d6e7`；新版 B6 契约 `2026-12-03-dec005-v2`（SSOT 指纹 `69987cc97888352a1bac8737b9b2b610ecc83f5c4ecc2ae30b3679b1d574698b`，原文 SHA256 `1de6154043a95b3c1f698794d70ed1aaada4cc6da40924b7c16b708e70d03bd9`，`--check` 零漂移）。
 - **实跑验证证据**：
   - 阶段一/二验收报告 [`hardening-and-dec005-prep-verification-2026-12-03.md`](../05-verification/hardening-and-dec005-prep-verification-2026-12-03.md)（全量 SQLite `857 passed`、`platform-web` 51/51＋build、`mp-app` `mp-weixin`/`h5` build 通过）；
   - `d7cf626` 修复后重跑：`test_migrations.py` + `test_stage2_dec005_readiness.py` `6 passed`，真实 MySQL 8.0（`127.0.0.1:3307` `wdgc_supervision_test`）`alembic upgrade head` 升至 `e1f2a3b4c5d6 (head)`，3 组 MySQL 并发与 B1 套件 **`12 passed in 17.08s`（0 failed, 0 skipped）**；真机微信实拍仍待 B2/B3 PoC。
@@ -39,5 +40,5 @@
 
 ## 4. 本机 / 运行环境注意事项
 
-- 未获当次明确授权禁止对真实库执行 `scripts/reset_test_data.py --execute`；本机工程仓存在 4 个未跟踪前端 `.env*` 文件勿触碰提交，环境边界见 [`docs/development-environment-setup.md`](../development-environment-setup.md)。
+- 未获当次明确授权禁止对真实库执行 `scripts/reset_test_data.py --execute`；本机工程仓存在 4 个未跟踪前端 `.env*` 文件勿触碰提交，环境边界见 [`docs/development-environment-setup.md`](../development-environment-setup.md)。重置或换机重建本地测试库后，按 README §四 执行 `alembic upgrade head` 与 `scripts/seed_test_baseline_v09.py` 初始化菜单及 `v0.9-test-sa`。
 - 严守目录隔离：`docs/06-collaboration/` 已冻结、`docs/99-session-handoff/expert/` 不读不改、协同仓 `reference-materials/` 默认不扫原件。

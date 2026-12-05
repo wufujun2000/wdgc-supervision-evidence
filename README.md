@@ -78,4 +78,9 @@ cd src/platform-web && npx vitest run && npx vue-tsc --noEmit && npm run build
 
 # 4. 移动端小程序 / H5（src/mp-app）
 cd ../mp-app && npx vue-tsc --noEmit && npm run build:mp-weixin && npm run build:h5
+
+# 5. 本地测试库迁移与临时基线初始化（DEC-005 §五，仅限 dev / wdgc_supervision_test，严禁用于生产）
+cd ../backend && .venv/bin/alembic upgrade head
+cd ../.. && src/backend/.venv/bin/python scripts/seed_test_baseline_v09.py --env dev
+src/backend/.venv/bin/python scripts/seed_test_baseline_v09.py --env dev --execute --confirm wdgc_supervision_test
 ```
