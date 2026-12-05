@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | :--- | :--- |
 | 状态 | **已确认的开发测试治理规范；生产环境尚未初始化** |
-| 编制日期 | 2026-11-29（2026-12-02 适配 `main` `2a6fb39`） |
+| 编制日期 | 2026-11-29（2026-12-05 适配 `DEC-005 §五` 门禁 `G-01`） |
 | 适用范围 | 开发测试与生产环境的 MySQL、Redis、配置凭证、数据库迁移、系统种子、业务基线和测试数据 |
 | 适用工程 | `src/backend`、`deploy/dev`、后续生产部署配置 |
-| 关联基线 | DEC-001~DEC-004、ADR-001、ADR-002（Alembic 单头 `d0e1f2a3b4c5`）；当前 schema 仍无 `data_origin` 来源列，生产环境尚未初始化 |
+| 关联基线 | DEC-001~DEC-005、ADR-001、ADR-002（Alembic 单头 `f2a3b4c5d6e7`）；当前 schema 仍无 `data_origin` 来源列，生产环境尚未初始化 |
 
 ## 1. 目的与边界
 
@@ -104,7 +104,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 | :--- | :--- | :--- | :--- |
 | 表结构与约束 | `src/backend/app/alembic/` 手写迁移链 | Git 晋升代码后执行 Alembic `upgrade head` | 从测试库反向复制表结构；依赖 dev 自动迁移生成生产表 |
 | 系统种子 | `src/backend/sql/*.json` 及迁移中的版本化种子 | 随 Git 版本晋升，通过幂等初始化写入 | 从测试库导出系统表再导入生产 |
-| 业务基线 | 管理端录入或经审核的来源数据（含 B1 `plat_node_baseline_version` / `plat_standard_node` 标准节点基线） | 生产初始化后通过管理端录入，或按审核通过的来源导入流程写入（如依据 `docs/04-baseline-data/standard_nodes_215_v20261130.json` 创建并发布正式基线版本） | 复制测试企业、测试项目、测试基线版本或测试节点数据 |
+| 业务基线 | 管理端录入或经审核的来源数据（含 B1 `plat_node_baseline_version` / `plat_standard_node` 标准节点基线） | 生产初始化后通过管理端录入或审核来源导入，且**须满足 `G-01`：215 条标准节点 `min_duty_role` 人工定标并经项目负责人签认**，以正式生产基线（如 `v1.0-prod`）发布 | 复制测试企业、测试项目、测试基线版本（如 `v0.9-test-sa`）或测试节点数据 |
 | 运行时测试数据 | E2E、ADR、联调和人工测试产生 | **不得进入生产** | dump/import、复制表、复制数据卷、共享生产库 |
 | 环境配置与凭证 | 各环境独立配置 | 生产独立创建和保管 | 复制 `.env.dev`、复用测试密码或同步整套配置 |
 
@@ -132,6 +132,14 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - Redis 不在脚本范围内：DB2 键清理与 DB1 历史键处置均为单独决策（DB1 永不可由该脚本触碰）。
 - 编写脚本不等于授权运行；实际执行重置仍须取得用户当次明确许可；禁止以环境初始化为名执行 `docker compose down -v`、`docker system prune` 或未授权的数据卷删除。
 
+### 6.3 测试库临时基线初始化脚本（`scripts/seed_test_baseline_v09.py`）
+
+- 依据 `DEC-005 §五`，后端继续保持严格门禁（`biz_project_node` 实例化未标注 `min_duty_role` 一律返回 `409 NODE_DUTY_ROLE_UNLABELED`，绝不在代码或库默认值中隐式兜底 `SA`）。
+- 为解锁开发、联调与早期真机测试，提供受控脚本 `scripts/seed_test_baseline_v09.py`（仅限 `--env dev` / `wdgc_supervision_test`，且强制 `version_code` 含 `test`）：
+  - 默认 dry-run 仅校验 `docs/04-baseline-data/standard_nodes_215_v20261130.json` 并输出规划摘要，不写库；
+  - 取得用户当次明确授权后，须同时传入 `--execute --confirm wdgc_supervision_test` 写入临时测试基线 `v0.9-test-sa`（215 条显式全标 `SA` 并发布）；
+  - 严禁将 `v0.9-test-sa` 等测试基线 dump/复制进生产，亦不得以此替代正式生产前 `G-01` 人工定标。
+
 ## 7. 未来生产初始化流程
 
 以下步骤是唯一的生产初始化路径，当前均未执行。
@@ -143,13 +151,14 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 3. 独立准备生产配置与凭证，不复制开发测试配置。
 4. 确认 `wdgc_supervision` 为全新空库；若名称已存在，必须停止并查明来源，不得直接覆盖。
 5. 单独拍板生产 Redis 拓扑；若复用当前实例的 DB 1，必须先处理其中历史测试键并再次授权，推荐改用独立生产实例。
+6. **确认 `G-01` 门禁材料就绪（`DEC-005 §五`，一票否决）**：正式生产基线（如 `v1.0-prod`）的 215 条标准节点 `min_duty_role`（`SA`/`SP`/`SZ`）已完成人工定标并取得项目负责人书面签认。
 
 ### 7.2 初始化顺序
 
 1. 创建生产空 MySQL 逻辑库和生产专用应用账号，授予最小必要权限。
 2. 从受控 Git 版本检出代码，执行 Alembic `upgrade head`，核对迁移 head 和模型漂移。
 3. 通过版本化种子执行幂等初始化，核对系统角色、权限、菜单、参数和字典。
-4. 通过生产管理端录入业务基线，或使用经过审核的来源导入流程；不得从测试库复制。
+4. 通过生产管理端录入业务基线，或使用经过审核的来源导入流程，并完成 **`G-01` 签认版 215 条正式基线（含人工定标 `min_duty_role`）发布**；严禁从测试库复制 `v0.9-test-sa` 等临时基线。
 5. 初始化生产 Redis。不得复制 DB 2 或其他测试编号中的键到生产。
 6. 使用生产配置启动服务，验证 MySQL、Redis、认证、权限、审计、备份恢复和健康检查。
 7. 小程序生产启用前，确认后端 C4 选项 A 防护已就绪（已随 `2a6fb39` 合入 `main`），并完成小程序前端 `wx-phone-login` `login_code` 传参适配与端到端联调回归。
@@ -191,6 +200,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - [ ] 生产配置、账号和凭证与开发测试完全独立。
 - [ ] 生产 MySQL 为全新空库，迁移和系统种子核验通过。
 - [ ] 业务基线仅来自管理端录入或审核来源导入。
+- [ ] **`G-01`（`DEC-005 §五`，阻塞性上线门禁，一票否决）**：正式生产环境已录入并发布经项目负责人书面签认的 215 条人工定标正式基线（如 `v1.0-prod`，全部启用节点 `min_duty_role` 人工定标齐备，未混入测试库 `v0.9-test-sa`）。
 - [ ] 生产 Redis 拓扑已拍板，历史测试键未进入生产。
 - [ ] 未复制测试数据、测试配置或测试凭证。
 - [ ] C4（含小程序前端 `login_code` 联调适配）、备份恢复、安全、权限、审计和第三方上线门禁通过。
@@ -204,6 +214,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - 生产 MySQL、生产配置、生产凭证和生产 Redis 均未创建。
 - 当前业务表仍无 `data_origin` 等来源标记（如需引入须另行立项评审）。
 - 小程序前端 `src/mp-app/src/api/module_system/auth.ts` 尚待随小程序联调补充 `login_code`（对应 C4 选项 A 后端要求）。
+- **`G-01`（上线阻塞门禁）**：正式生产上线前须完成 215 条标准节点 `min_duty_role` 人工定标并经项目负责人书面签认，以正式生产基线（如 `v1.0-prod`）录入发布。
 
 这些事项不得因本规范落盘而被描述为已经完成。
 
@@ -217,3 +228,4 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - 协同仓 `baseline/decisions/DEC-002-跨企业流转与唯一拥有者闭环规则.md`：身份流转与审计约束。
 - 协同仓 `baseline/decisions/DEC-003-课题组1130源文口径采信与D1留存补充决议.md`：215 条源文口径采信与选项 B 留存决议。
 - 协同仓 `baseline/decisions/DEC-004-D1新契约结构拍板与双00目录裁决.md`：D1 六项结构决策与双 00 目录裁决。
+- 协同仓 `baseline/decisions/DEC-005-一期履职留痕业务边界与口径总定调.md`：一期履职留痕总定调与 §五 `G-01` 正式上线强门禁。

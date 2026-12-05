@@ -9,10 +9,11 @@
 """
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,8 +21,11 @@ from app.common.enums import RET
 from app.core.exceptions import CustomException
 from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel, PlatStandardNodeModel
 from app.modules.platform.node_library.schema import (
+    BaselineVersionCloneSchema,
     BaselineVersionCreateSchema,
     BaselineVersionOutSchema,
+    BatchUpdateDutyRoleOutSchema,
+    BatchUpdateDutyRoleSchema,
     StandardNodeOutSchema,
     StandardNodeRowSchema,
 )
@@ -52,6 +56,7 @@ def load_standard_nodes_json(path: str | Path) -> list[StandardNodeRowSchema]:
             category_code=raw["category_code"],
             stage_code=raw["stage_code"],
             capture_mode=raw["capture_mode"],
+            min_duty_role=raw.get("min_duty_role"),
             process_name=raw["process_name"],
             risk_desc=raw.get("risk_desc"),
             supervision_duty=raw.get("supervision_duty"),
@@ -228,17 +233,181 @@ class BaselineService:
         version.p_count = total - v_count
         version.published_time = datetime.now(UTC)
         await self.db.flush()
-        out = BaselineVersionOutSchema.model_validate(version)
+        stats_map = await self._fetch_version_stats([version.id])
+        out = self._build_version_out(version, stats_map.get(version.id, (0, 0, 0)))
         await self.db.commit()
         return out
 
-    async def list_nodes(self, version_id: int, *, include_disabled: bool = False) -> list[PlatStandardNodeModel]:
+    async def _fetch_version_stats(self, version_ids: Sequence[int]) -> dict[int, tuple[int, int, int]]:
+        """批量查询各版本当前启用节点总数、已标 min_duty_role 数与未标数。"""
+        if not version_ids:
+            return {}
+        rows = (
+            await self.db.execute(
+                select(
+                    PlatStandardNodeModel.version_id,
+                    func.count(PlatStandardNodeModel.id),
+                    func.coalesce(
+                        func.sum(case((PlatStandardNodeModel.min_duty_role.is_not(None), 1), else_=0)),
+                        0,
+                    ),
+                )
+                .where(
+                    PlatStandardNodeModel.version_id.in_(version_ids),
+                    PlatStandardNodeModel.status == 0,
+                    PlatStandardNodeModel.is_deleted.is_(False),
+                )
+                .group_by(PlatStandardNodeModel.version_id)
+            )
+        ).all()
+        stats: dict[int, tuple[int, int, int]] = {}
+        for vid, total, labeled in rows:
+            total_i = int(total or 0)
+            labeled_i = int(labeled or 0)
+            stats[int(vid)] = (total_i, labeled_i, max(total_i - labeled_i, 0))
+        return stats
+
+    def _build_version_out(
+        self,
+        version: PlatNodeBaselineVersionModel,
+        stats: tuple[int, int, int] = (0, 0, 0),
+    ) -> BaselineVersionOutSchema:
+        base = BaselineVersionOutSchema.model_validate(version)
+        current_count, labeled_count, unlabeled_count = stats
+        return base.model_copy(
+            update={
+                "current_node_count": current_count,
+                "labeled_count": labeled_count,
+                "unlabeled_count": unlabeled_count,
+            }
+        )
+
+    async def list_versions(self) -> list[BaselineVersionOutSchema]:
+        """查询平台全部未软删基线版本及标注统计（按 id 倒序）。"""
+        versions = list(
+            (
+                await self.db.scalars(
+                    select(PlatNodeBaselineVersionModel)
+                    .where(PlatNodeBaselineVersionModel.is_deleted.is_(False))
+                    .order_by(PlatNodeBaselineVersionModel.id.desc())
+                )
+            ).all()
+        )
+        stats_map = await self._fetch_version_stats([v.id for v in versions])
+        return [self._build_version_out(v, stats_map.get(v.id, (0, 0, 0))) for v in versions]
+
+    async def get_version(self, version_id: int) -> BaselineVersionOutSchema:
+        version = await self._get_version_or_404(version_id)
+        stats_map = await self._fetch_version_stats([version.id])
+        return self._build_version_out(version, stats_map.get(version.id, (0, 0, 0)))
+
+    async def clone_version_to_draft(
+        self, source_version_id: int, data: BaselineVersionCloneSchema
+    ) -> BaselineVersionOutSchema:
+        """复制已发布基线版本生成新草稿（原样保留 min_duty_role，绝不兜底 SA）。"""
+        source = await self._get_version_or_404(source_version_id)
+        if source.status != 1:
+            raise CustomException(
+                msg=f"仅已发布基线版本支持复制为新草稿（当前状态: {source.status}）",
+                code=RET.CONFLICT.code,
+            )
+        exists = await self.db.scalar(
+            select(PlatNodeBaselineVersionModel.id).where(PlatNodeBaselineVersionModel.version_code == data.version_code)
+        )
+        if exists is not None:
+            raise CustomException(msg=f"版本编码已存在: {data.version_code}", code=RET.DATAEXIST.code)
+
+        source_nodes = list(
+            (
+                await self.db.scalars(
+                    select(PlatStandardNodeModel)
+                    .where(
+                        PlatStandardNodeModel.version_id == source_version_id,
+                        PlatStandardNodeModel.is_deleted.is_(False),
+                    )
+                    .order_by(PlatStandardNodeModel.volume, PlatStandardNodeModel.seq)
+                )
+            ).all()
+        )
+        new_version = PlatNodeBaselineVersionModel(
+            version_code=data.version_code,
+            name=data.name,
+            source_basis=data.source_basis if data.source_basis is not None else source.source_basis,
+            remark=data.remark,
+            status=0,
+        )
+        try:
+            async with self.db.begin_nested():
+                self.db.add(new_version)
+                await self.db.flush()
+                for src in source_nodes:
+                    self.db.add(
+                        PlatStandardNodeModel(
+                            version_id=new_version.id,
+                            node_code=src.node_code,
+                            volume=src.volume,
+                            seq=src.seq,
+                            category_code=src.category_code,
+                            stage_code=src.stage_code,
+                            capture_mode=src.capture_mode,
+                            min_duty_role=src.min_duty_role,
+                            process_name=src.process_name,
+                            risk_desc=src.risk_desc,
+                            supervision_duty=src.supervision_duty,
+                            capture_timing=src.capture_timing,
+                            capture_content=src.capture_content,
+                            related_documents=src.related_documents,
+                            sub_table_group=src.sub_table_group,
+                            sub_table=src.sub_table,
+                            status=src.status,
+                        )
+                    )
+                await self.db.flush()
+        except IntegrityError as exc:
+            raise CustomException(msg=f"版本编码已存在: {data.version_code}", code=RET.DATAEXIST.code) from exc
+
+        stats_map = await self._fetch_version_stats([new_version.id])
+        out = self._build_version_out(new_version, stats_map.get(new_version.id, (0, 0, 0)))
+        await self.db.commit()
+        return out
+
+    async def list_nodes(
+        self,
+        version_id: int,
+        *,
+        include_disabled: bool = False,
+        category_code: str | None = None,
+        stage_code: str | None = None,
+        capture_mode: str | None = None,
+        min_duty_role: str | None = None,
+        keyword: str | None = None,
+    ) -> list[PlatStandardNodeModel]:
         await self._get_version_or_404(version_id)
         stmt = select(PlatStandardNodeModel).where(
             PlatStandardNodeModel.version_id == version_id, PlatStandardNodeModel.is_deleted.is_(False)
         )
         if not include_disabled:
             stmt = stmt.where(PlatStandardNodeModel.status == 0)
+        if category_code:
+            stmt = stmt.where(PlatStandardNodeModel.category_code == category_code)
+        if stage_code:
+            stmt = stmt.where(PlatStandardNodeModel.stage_code == stage_code)
+        if capture_mode:
+            stmt = stmt.where(PlatStandardNodeModel.capture_mode == capture_mode)
+        if min_duty_role == "UNLABELED":
+            stmt = stmt.where(PlatStandardNodeModel.min_duty_role.is_(None))
+        elif min_duty_role is not None:
+            if min_duty_role not in {"SA", "SP", "SZ"}:
+                raise CustomException(msg=f"最低履职角色筛选项无效: {min_duty_role!r}", code=RET.ERROR.code)
+            stmt = stmt.where(PlatStandardNodeModel.min_duty_role == min_duty_role)
+        if keyword and keyword.strip():
+            kw = f"%{keyword.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    PlatStandardNodeModel.node_code.ilike(kw),
+                    PlatStandardNodeModel.process_name.ilike(kw),
+                )
+            )
         stmt = stmt.order_by(PlatStandardNodeModel.volume, PlatStandardNodeModel.seq)
         return list((await self.db.scalars(stmt)).all())
 
@@ -247,7 +416,8 @@ class BaselineService:
     ) -> StandardNodeOutSchema:
         """后台手标/调整草稿基线节点的最低履职角色（DEC-005：绝不自动推导）。"""
         await self._require_draft(version_id)
-        if min_duty_role is not None and min_duty_role not in {"SA", "SP", "SZ"}:
+        role_str = str(min_duty_role) if min_duty_role is not None else None
+        if role_str is not None and role_str not in {"SA", "SP", "SZ"}:
             raise CustomException(msg=f"最低履职角色仅允许 SA/SP/SZ: {min_duty_role!r}", code=RET.ERROR.code)
         node = (
             await self.db.execute(
@@ -260,8 +430,49 @@ class BaselineService:
         ).scalar_one_or_none()
         if node is None:
             raise CustomException(msg=f"标准节点不存在: {node_code}", code=RET.NOT_FOUND.code)
-        node.min_duty_role = min_duty_role
+        node.min_duty_role = role_str
         await self.db.flush()
         out = StandardNodeOutSchema.model_validate(node)
         await self.db.commit()
         return out
+
+    async def batch_update_duty_role(
+        self, version_id: int, data: BatchUpdateDutyRoleSchema
+    ) -> BatchUpdateDutyRoleOutSchema:
+        """多选批量设置草稿基线节点的最低履职角色（DEC-005 §五：原子校验，含不存在编号则整批拒绝）。"""
+        await self._require_draft(version_id)
+        role_str = str(data.min_duty_role) if data.min_duty_role is not None else None
+        if role_str is not None and role_str not in {"SA", "SP", "SZ"}:
+            raise CustomException(msg=f"最低履职角色仅允许 SA/SP/SZ: {data.min_duty_role!r}", code=RET.ERROR.code)
+        unique_codes = sorted(set(data.node_codes))
+        existing_codes = set(
+            (
+                await self.db.scalars(
+                    select(PlatStandardNodeModel.node_code).where(
+                        PlatStandardNodeModel.version_id == version_id,
+                        PlatStandardNodeModel.node_code.in_(unique_codes),
+                        PlatStandardNodeModel.is_deleted.is_(False),
+                    )
+                )
+            ).all()
+        )
+        missing = sorted(set(unique_codes) - existing_codes)
+        if missing:
+            raise CustomException(msg=f"以下标准节点不存在: {missing}", code=RET.NOT_FOUND.code)
+
+        await self.db.execute(
+            update(PlatStandardNodeModel)
+            .where(
+                PlatStandardNodeModel.version_id == version_id,
+                PlatStandardNodeModel.node_code.in_(unique_codes),
+                PlatStandardNodeModel.is_deleted.is_(False),
+            )
+            .values(min_duty_role=role_str)
+        )
+        await self.db.commit()
+        return BatchUpdateDutyRoleOutSchema(
+            version_id=version_id,
+            updated_count=len(unique_codes),
+            min_duty_role=role_str,
+            node_codes=unique_codes,
+        )

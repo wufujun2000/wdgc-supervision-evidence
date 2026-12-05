@@ -12,6 +12,7 @@ from app.modules.monitor.server.controller import ServerRouter
 from app.modules.ops.dbconsole.controller import DbConsoleRouter
 from app.modules.ops.ssh.controller import SshRouter
 from app.modules.platform.enterprise.controller import EnterpriseRouter
+from app.modules.platform.node_library.controller import NodeLibraryRouter
 from app.modules.platform.user_admin.controller import PlatformUserAdminRouter
 from app.modules.system.auth.controller import AuthRouter
 from app.modules.system.dept.controller import DeptRouter
@@ -70,7 +71,7 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
     "/common": [FileRouter],
     "/ops": [SshRouter, DbConsoleRouter],
     "/tenant": [TenantMemberRouter, TenantProjectRouter, TenantProjectNodeRouter],
-    "/platform": [EnterpriseRouter, PlatformUserAdminRouter],
+    "/platform": [EnterpriseRouter, PlatformUserAdminRouter, NodeLibraryRouter],
 }
 
 api_v1 = APIRouter()

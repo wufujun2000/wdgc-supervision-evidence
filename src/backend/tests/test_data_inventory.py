@@ -51,7 +51,7 @@ def table_of(report, name):
 
 def test_nested_seed_counting_recursive(seed_tables):
     """sys_menu/sys_dept 嵌套 children 递归计数；期望数与种子文件事实一致。"""
-    assert seed_tables["sys_menu"].expected == 187  # 13 顶层 + 递归子节点
+    assert seed_tables["sys_menu"].expected == 191  # 13 顶层 + 递归子节点
     assert seed_tables["sys_dept"].expected == 1
     assert seed_tables["sys_user"].expected == 3
     assert seed_tables["sys_user_roles"].expected == 3
@@ -104,7 +104,7 @@ def test_seed_missing_and_db_id_irrelevant(seed_tables):
 
 
 def test_menu_seed_multiset_with_duplicate_keys(seed_tables):
-    """sys_menu 种子含重复权限键（AI 菜单双挂）：多重集匹配，整表回放 matched=187。"""
+    """sys_menu 种子含重复权限键（AI 菜单双挂）：多重集匹配，整表回放 matched=191。"""
     with open(SEED_DIR / "sys_menu.json", encoding="utf-8") as f:
         nodes = di.flatten_seed_nodes(json.load(f))
     rows = [
@@ -120,7 +120,7 @@ def test_menu_seed_multiset_with_duplicate_keys(seed_tables):
     ]
     rows.append({"id": 999, "parent_id": None, "route_name": "E2EProbe", "permission": None, "name": "探针", "title": "探针"})
     t = table_of(build({"sys_menu": rows}, seed_tables), "sys_menu")
-    assert t["system_seed"] == {"expected": 187, "matched": 187, "missing": 0}
+    assert t["system_seed"] == {"expected": 191, "matched": 191, "missing": 0}
     assert t["test_data"]["count"] == 1
     assert t["test_data"]["by_prefix"] == {"E2E": 1}
 

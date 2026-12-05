@@ -4469,6 +4469,30 @@
                                         {"name": "移交所有权", "type": 3, "icon": null, "order": 8, "permission": "module_platform:enterprise:transfer", "route_name": null, "route_path": null, "component_path": null, "status": 0, "keep_alive": true, "hidden": false, "always_show": false, "title": "移交所有权", "params": null, "affix": false, "redirect": null, "link": null, "is_iframe": false, "is_hide_tab": false, "active_path": null, "show_badge": false, "show_text_badge": null, "description": "移交所有权权限"},
                                         {"name": "所有权审计", "type": 3, "icon": null, "order": 9, "permission": "module_platform:enterprise:audit", "route_name": null, "route_path": null, "component_path": null, "status": 0, "keep_alive": true, "hidden": false, "always_show": false, "title": "所有权审计", "params": null, "affix": false, "redirect": null, "link": null, "is_iframe": false, "is_hide_tab": false, "active_path": null, "show_badge": false, "show_text_badge": null, "description": "所有权审计权限"}
                                 ]
+                        },
+                        {
+                                "name": "标准节点库",
+                                "type": 2,
+                                "icon": "ri:node-tree",
+                                "order": 2,
+                                "permission": "module_platform:node_library:query",
+                                "route_name": "PlatformNodeLibrary",
+                                "route_path": "node-library",
+                                "component_path": "module_platform/node_library/index",
+                                "status": 0,
+                                "keep_alive": true,
+                                "hidden": false,
+                                "always_show": false,
+                                "title": "标准节点库",
+                                "params": null,
+                                "affix": false,
+                                "redirect": null,
+                                "description": "平台标准节点库基线管理（DEC-005 §五）",
+                                "children": [
+                                        {"name": "新增/复制基线", "type": 3, "icon": null, "order": 1, "permission": "module_platform:node_library:create", "route_name": null, "route_path": null, "component_path": null, "status": 0, "keep_alive": true, "hidden": false, "always_show": false, "title": "新增/复制基线", "params": null, "affix": false, "redirect": null, "link": null, "is_iframe": false, "is_hide_tab": false, "active_path": null, "show_badge": false, "show_text_badge": null, "description": "新增或复制标准节点基线草稿权限"},
+                                        {"name": "标注节点角色", "type": 3, "icon": null, "order": 2, "permission": "module_platform:node_library:update", "route_name": null, "route_path": null, "component_path": null, "status": 0, "keep_alive": true, "hidden": false, "always_show": false, "title": "标注节点角色", "params": null, "affix": false, "redirect": null, "link": null, "is_iframe": false, "is_hide_tab": false, "active_path": null, "show_badge": false, "show_text_badge": null, "description": "单条或批量标注 min_duty_role 权限"},
+                                        {"name": "发布基线", "type": 3, "icon": null, "order": 3, "permission": "module_platform:node_library:publish", "route_name": null, "route_path": null, "component_path": null, "status": 0, "keep_alive": true, "hidden": false, "always_show": false, "title": "发布基线", "params": null, "affix": false, "redirect": null, "link": null, "is_iframe": false, "is_hide_tab": false, "active_path": null, "show_badge": false, "show_text_badge": null, "description": "发布标准节点基线版本权限"}
+                                ]
                         }
                 ]
         }

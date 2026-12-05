@@ -79,6 +79,41 @@ class BaselineVersionOutSchema(BaseModel):
     v_count: int
     p_count: int
     published_time: datetime | None
+    remark: str | None = None
+    current_node_count: int = 0
+    labeled_count: int = 0
+    unlabeled_count: int = 0
+
+
+class BaselineVersionCloneSchema(BaseModel):
+    """复制已发布基线版本生成新草稿入参（DEC-005 §五）。"""
+
+    version_code: str = Field(min_length=1, max_length=32, description="新草稿版本编码")
+    name: str = Field(min_length=1, max_length=128, description="新草稿版本名称")
+    source_basis: str | None = Field(default=None, max_length=255, description="来源依据（留空则沿用源版本）")
+    remark: str | None = Field(default=None, description="备注")
+
+
+class NodeDutyRoleUpdateSchema(BaseModel):
+    """单条标准节点最低履职角色标注入参。"""
+
+    min_duty_role: DutyRole | None = Field(default=None, description="最低履职角色 SA/SP/SZ，传 null 清空")
+
+
+class BatchUpdateDutyRoleSchema(BaseModel):
+    """多选批量设置标准节点最低履职角色入参（DEC-005 §五）。"""
+
+    node_codes: list[str] = Field(min_length=1, max_length=500, description="待标注的标准节点编号列表")
+    min_duty_role: DutyRole | None = Field(default=None, description="最低履职角色 SA/SP/SZ，传 null 清空")
+
+
+class BatchUpdateDutyRoleOutSchema(BaseModel):
+    """批量设置最低履职角色出参。"""
+
+    version_id: int
+    updated_count: int
+    min_duty_role: str | None
+    node_codes: list[str]
 
 
 class StandardNodeOutSchema(BaseModel):
@@ -96,4 +131,7 @@ class StandardNodeOutSchema(BaseModel):
     capture_mode: str
     min_duty_role: str | None = None
     process_name: str
+    risk_desc: str | None = None
+    supervision_duty: str | None = None
+    capture_timing: str | None = None
     status: int
