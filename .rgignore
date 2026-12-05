@@ -3,3 +3,7 @@
 docs/02-prd/
 # docs/01-review-reports/_archive/：PRD v1~v2.5 时期旧评审报告（2026-12-05 归档，已作废）
 docs/01-review-reports/_archive/
+# docs/06-collaboration/：2026-12-02 已冻结只读的历史协作工单归档
+docs/06-collaboration/
+# docs/04-baseline-data/_archive/：旧 347 节点 / ★△ / PRD v2.4 历史 JSON 产物（2026-12-05 归档，已作废）
+docs/04-baseline-data/_archive/

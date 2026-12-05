@@ -7,6 +7,10 @@
 - **协同仓可读对照版本**：[`wdgc-supervision-evidence-collab/baseline/domain-rules/02-危大工程215条标准采集节点参考清单.md`](../../../wdgc-supervision-evidence-collab/baseline/domain-rules/02-危大工程215条标准采集节点参考清单.md)。
 - **开发使用约定（`DEC-001` / `DEC-003`）**：用于平台管理端初始化录入或 `B4` 导入工具参考；在方案甲（平台全局基线＋租户继承扩展 `A-册-E序`）下，系统仍只存储后台手工标注的 `V`/`P` 值，不做规则自动推导。
 
-## 2. 历史旧文件留档说明（已废止，禁止用于 B1~B6 新契约开发）
+## 2. 历史旧文件归档 `_archive/`（已废止，禁止用于 B1~B6 新契约开发）
 
-本目录下其余旧 JSON 文件（`hazard_nodes_seed.json`、`metadata_and_forms_dictionary.json`、`backfill_*.json`、`prd_consistency_report.json`、`source_data_review_log.json`、`source_review_decisions.json`、`validation_report.json`）均属旧 **`347 节点 + ★/△ + PRD v2.4`** 历史基线。依协同仓 `DEC-001` 该路径已整体废止；旧文件暂留原位仅用于配合 `scripts/generate_baseline_data.py` 与历史评审报告溯源对照，后续待新契约 `B1/B6` 落地后再行统筹清理。
+以下 10 份旧 JSON 文件均属已废止的 **`347 节点 + ★/△ + PRD v2.4`** 历史基线（依协同仓 `DEC-001` 作废），已于 **2026-12-05** 统一通过 `git mv` 归档至 `_archive/`（内容未改），并由仓库根目录 [`.rgignore`](../../.rgignore) 屏蔽 Agent 默认检索（旧脚本与历史文档中指向 `docs/04-baseline-data/<旧文件名>.json` 的路径对应 `_archive/<同名文件>`）：
+
+- `hazard_nodes_seed.json`、`metadata_and_forms_dictionary.json`、`validation_report.json`、`prd_consistency_report.json`
+- `source_data_review_log.json`、`source_review_decisions.json`
+- `backfill_auto_confirmed.json`、`backfill_ambiguous.json`、`backfill_conflicts.json`、`backfill_mapping_report.json`
