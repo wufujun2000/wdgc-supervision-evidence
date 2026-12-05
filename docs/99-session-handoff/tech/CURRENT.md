@@ -1,12 +1,13 @@
 # 技术团队会话交接指针（CURRENT）
 
 > **维护归属**：仅限**技术开发团队 Agent** 覆写更新（专家侧严禁修改）｜**定位**：非权威导读指针（唯一真值认协同仓 `baseline/`、`STATUS.md` 与工程仓 `docs/03-architecture/`、`docs/01-review-reports/`）。  
-> **最后更新**：2026-12-04（对应工程仓 `main` `d7cf626` ／ 协同仓 `main` 同步覆盖新版 `RULE-03`）
+> **最后更新**：2026-12-05（对应工程仓 `main` `62d371d` ／ 协同仓 `main` STATUS 待专家复核归档）
 
 ---
 
 ## 1. 当前双仓水位与主线状态
 
+- **文档治理（2026-12-04～05）**：`docs/02-prd/` 已冻结并以 `.rgignore` 屏蔽（`3762061`，同步 `AGENTS.md` 第 6 条）；按专家建议由技术侧将 10 份旧 PRD 评审报告 `git mv` 至 [`docs/01-review-reports/_archive/`](../01-review-reports/README.md) 并屏蔽检索（`62d371d`），**待专家复核确认**。
 - **工程仓 `main`**：已通过第三方独立复核 [`E-review-hardening-and-dec005-prep-recheck-2026-12-04.md`](../01-review-reports/E-review-hardening-and-dec005-prep-recheck-2026-12-04.md)（`4ef4d93` · **`Approve with Minor Comments`**，0 阻塞项），将 `feat/hardening-and-dec005-prep`（`9a7afa2`）合入 `main`（`4b226f8`），并追加 1 行前向修复 `d7cf626`（迁移 `e1f2a3b4c5d6` 第 177 行外键改用 `op.f(...)` 自动截断以适配 MySQL 64 字符标识符上限）。
 - **核心基线锚点**：Alembic 单头 `e1f2a3b4c5d6`；新版 B6 契约 `2026-12-03-dec005-v2`（SSOT 指纹 `69987cc97888352a1bac8737b9b2b610ecc83f5c4ecc2ae30b3679b1d574698b`，原文 SHA256 `1de6154043a95b3c1f698794d70ed1aaada4cc6da40924b7c16b708e70d03bd9`，`--check` 零漂移）。
 - **实跑验证证据**：
@@ -35,6 +36,7 @@
    - `platform-web` 解绑微信正则统一 `min_length=2`、`mp-app` `chooseImage` 降级分支补 `10MB` 拦截、同步产品账密登录 `pc` 7 天会话口径、后续对齐 `RULE-01 v1.2` 企业审计委托与 `revoke_admin` `EX-04` 踢会话；
    - `tenant/project/model.py` 第 80 行列注释 `(01~12)` 改为 `(01~11)`。
 4. **跨仓产品协同**：跟进协同仓 `00-prd-v3.0-master.md` 第二段正文及双端交互原型送审与 `reviews/00-prd-v3.0-master/` 首轮评审。
+5. **跟进专家复核** `62d371d` 归档落盘结果（协同仓 `STATUS.md` §4 对应行），复核通过后将该行状态更新为已闭环。
 
 ## 4. 本机 / 运行环境注意事项
 
