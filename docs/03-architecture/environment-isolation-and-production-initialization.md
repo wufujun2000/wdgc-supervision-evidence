@@ -112,9 +112,9 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 
 ## 6. 开发测试数据盘点与重置边界
 
-### 6.1 数据盘点脚本（已实现并适配 `2a6fb39`；未连接真实库执行）
+### 6.1 数据盘点脚本（已实现并适配 `2a6fb39`；`2026-12-09` 已在 dev 库完成首次只读盘点）
 
-脚本 `scripts/data_inventory.py` 已实现并同步覆盖第一段身份闭环（`sys_user_wx_binding`，绝不读取 `openid`/`unionid`）与 B1 节点库 4 表（`plat_node_baseline_version`、`plat_standard_node`、`biz_tenant_node_ext`、`biz_project_baseline_lock`）；append-only 审计表 `plat_owner_transfer_audit` / `plat_identity_audit` 不纳入清理范围。配套聚焦测试 `src/backend/tests/test_data_inventory.py` 仅以虚构数据验证，未连接真实库执行正式盘点。只读命令形式（仓库根目录，使用 backend venv 解释器）：`src/backend/.venv/bin/python scripts/data_inventory.py [--format json]`（默认 dev，仅聚合输出）。脚本满足：
+脚本 `scripts/data_inventory.py` 已实现并同步覆盖第一段身份闭环（`sys_user_wx_binding`，绝不读取 `openid`/`unionid`）与 B1 节点库 4 表（`plat_node_baseline_version`、`plat_standard_node`、`biz_tenant_node_ext`、`biz_project_baseline_lock`）；append-only 审计表 `plat_owner_transfer_audit` / `plat_identity_audit` 不纳入清理范围。`2026-12-09`（`T-0012`）已在隔离开发库 `wdgc_supervision_test` 执行首次只读盘点并落盘脱敏聚合报告 [`test-db-data-inventory-2026-12-09.md`](../05-verification/test-db-data-inventory-2026-12-09.md)（24 表零缺失：系统种子 237/237、测试前缀链 136、未分类 261 含 `v0.9-test-sa` 216 行、`business_baseline` 0；后续新增 `biz_project_node`/`biz_project_node_review` 暂未纳入该 24 表口径）。只读命令形式（仓库根目录，使用 backend venv 解释器）：`src/backend/.venv/bin/python scripts/data_inventory.py [--format json]`（默认 dev，仅聚合输出）。脚本满足：
 
 1. 默认只读，仅执行必要的元数据与分类所需字段查询；仅在内存分类，不输出原始行；
 2. 按系统种子、业务基线、测试前缀分类统计；默认前缀 `E2E`/`ADR`/`R2`，其余前缀可由 `--test-prefix` 追加；
@@ -208,7 +208,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 ## 10. 当前未完成事项
 
 - 双环境配置结构设计文档已落盘（`docs/03-architecture/dual-environment-configuration-design.md`），但生产配置模板与生产配置实例尚未创建。
-- 数据盘点脚本 `scripts/data_inventory.py` 已实现并适配 `2a6fb39` 新增表（仅虚构数据验证），尚未连接真实库执行正式盘点。
+- 数据盘点脚本 `scripts/data_inventory.py` 已于 `2026-12-09`（`T-0012`）完成隔离测试库 `wdgc_supervision_test` 首次只读盘点（结果见 `docs/05-verification/test-db-data-inventory-2026-12-09.md`）；后续如将 `biz_project_node` / `biz_project_node_review` 纳入盘点或推进真实重置，须另行评审与授权。
 - 测试库重置脚本 `scripts/reset_test_data.py` 已实现并适配 15 步外键删除顺序（默认 dry-run，仅虚构数据与 SQLite FK 测试验证），从未执行；实际执行须当次单独授权。
 - 生产 Redis 是否采用独立实例尚未拍板，DB 1 历史测试键未清理。
 - 生产 MySQL、生产配置、生产凭证和生产 Redis 均未创建。
@@ -224,6 +224,8 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 - `src/backend/README.md`：当前本地配置、compose 启动命令和 MySQL/Redis 编号约定。
 - `docs/03-architecture/ADR-001-tenant-identity-and-authorization.md`：身份权限与租户隔离基线。
 - `docs/03-architecture/ADR-002-evidence-contract-and-node-library.md`：D1 新契约与 B1 节点库版本化基线。
+- `docs/03-architecture/ADR-003-fastapiadmin-baseline-selection.md`：D2 FastapiAdmin 底座选型、早期设想作废说明与工程演进基线。
+- `docs/05-verification/test-db-data-inventory-2026-12-09.md`：`wdgc_supervision_test` 首次只读聚合盘点实录（`T-0012`）。
 - 协同仓 `baseline/decisions/DEC-001-项目基础决议与统一开发口径.md`：一期边界、两段式 PRD 和 B6 契约红线。
 - 协同仓 `baseline/decisions/DEC-002-跨企业流转与唯一拥有者闭环规则.md`：身份流转与审计约束。
 - 协同仓 `baseline/decisions/DEC-003-课题组1130源文口径采信与D1留存补充决议.md`：215 条源文口径采信与选项 B 留存决议。
