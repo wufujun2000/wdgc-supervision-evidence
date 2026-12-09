@@ -43,3 +43,6 @@ temp/
 
 # Upstream baseline checkouts (local only, see README 4.1)
 /vendor/
+
+# Local AI client private config
+.workbuddy-ai/
