@@ -3,11 +3,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from fastapi import UploadFile
+from sqlalchemy import bindparam, select, text
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import select
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common import error_codes
 from app.common.enums import RET
 from app.config.setting import settings
 from app.core.base_schema import AuthSchema, BatchSetAvailable, PageResultSchema
@@ -337,7 +338,7 @@ class UserService:
         return users
 
     async def _set_user_roles(self, user_ids: list[int], role_ids: list[int]) -> None:
-        """替换用户角色关联：service 校验角色存在性与启用状态，CRUD 仅负责持久化。"""
+        """替换用户角色关联：service 校验角色存在性、启用状态及平台/租户域隔离，CRUD 仅负责持久化。"""
         if not role_ids:
             return
         users = await self._load_users(user_ids, preload=["roles"])
@@ -347,6 +348,39 @@ class UserService:
             raise CustomException(msg=f"角色不存在: {sorted(missing)}")
         if any(role.status != 0 for role in roles):
             raise CustomException(msg="部分角色已被禁用")
+        # M-01：双向域隔离——禁止向在任租户成员分配平台角色（SUPERADMIN/SYSADMIN 或含 module_platform:* 权限）
+        platform_codes = {"SUPER_ADMIN", "SUPERADMIN", "ADMIN", "SYSADMIN"}
+        assigns_platform_role = any(getattr(role, "code", None) in platform_codes for role in roles)
+        if not assigns_platform_role:
+            has_platform_menu = (
+                await self.db.execute(
+                    text(
+                        "SELECT 1 FROM sys_role_menus rm"
+                        " JOIN sys_menu m ON m.id = rm.menu_id AND m.is_deleted = FALSE"
+                        " WHERE rm.role_id IN :rids AND m.permission LIKE 'module_platform:%'"
+                        " LIMIT 1"
+                    ).bindparams(bindparam("rids", expanding=True)),
+                    {"rids": list(role_ids)},
+                )
+            ).scalar()
+            assigns_platform_role = has_platform_menu is not None
+        if assigns_platform_role:
+            active_tenant_member = (
+                await self.db.execute(
+                    text(
+                        "SELECT 1 FROM biz_tenant_member"
+                        " WHERE user_id IN :uids AND status = 0 AND is_deleted = FALSE"
+                        " LIMIT 1"
+                    ).bindparams(bindparam("uids", expanding=True)),
+                    {"uids": list(user_ids)},
+                )
+            ).scalar()
+            if active_tenant_member is not None:
+                raise CustomException(
+                    msg="在职租户成员账号禁止分配平台角色（平台域与租户域严格隔离）",
+                    code=RET.FORBIDDEN.code,
+                    error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+                )
         await UserCRUD(self.auth, self.db).set_user_roles(user_objs=users, role_objs=roles)
 
     async def _set_user_positions(self, user_ids: list[int], position_ids: list[int]) -> None:

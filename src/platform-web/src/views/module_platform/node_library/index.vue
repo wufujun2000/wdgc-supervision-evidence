@@ -21,10 +21,13 @@
 
           <div v-if="!versions.length && !versionsLoading" class="version-empty">
             <p class="font-medium text-g-700 mb-1">暂无标准节点基线版本</p>
-            <p>
+            <p v-if="isDevEnv">
               开发测试环境可执行
               <code>scripts/seed_test_baseline_v09.py --env dev --execute --confirm wdgc_supervision_test</code>
               初始化 <code>v0.9-test-sa</code>；正式生产须按门禁 G-01 录入经负责人签认的正式基线。
+            </p>
+            <p v-else>
+              请按上线门禁 G-01 录入经项目负责人签认的正式基线版本。
             </p>
           </div>
 
@@ -116,7 +119,7 @@
                   <span class="font-medium text-sm">{{ currentVersion.version_code }}</span>
                   <FaStatusTag
                     :type="isDraft ? 'warning' : currentVersion.status === 1 ? 'success' : 'info'"
-                    :label="isDraft ? '草稿可编辑' : '已发布只读'"
+                    :label="isDraft ? '草稿可编辑' : currentVersion.status === 1 ? '已发布只读' : '已归档只读'"
                   />
                   <span class="text-xs text-g-500">筛选 {{ nodes.length }} 条</span>
 
@@ -321,6 +324,7 @@ const DUTY_ROLE_FILTER_OPTIONS = [
 ] as const;
 
 const showSearchBar = ref(true);
+const isDevEnv = computed(() => Boolean(import.meta.env.DEV));
 const versions = ref<BaselineVersionItem[]>([]);
 const versionsLoading = ref(false);
 const currentVersion = ref<BaselineVersionItem | null>(null);

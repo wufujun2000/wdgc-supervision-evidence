@@ -250,8 +250,15 @@ class Settings(BaseSettings):
         ".svg",
         ".xls",
         ".xlsx",
+        ".pdf",
+        ".mp4",
     ]
-    MAX_FILE_SIZE: int = 10 * 1024 * 1024  # 最大文件大小(10MB)
+    MAX_FILE_SIZE: int = 50 * 1024 * 1024  # 最大文件大小(50MB)
+    EVIDENCE_ALLOWED_EXTENSIONS: list[str] = [".jpg", ".jpeg", ".mp4", ".pdf"]
+    EVIDENCE_PHOTO_MAX_SIZE: int = 10 * 1024 * 1024  # 现场照片上限(10MB)
+    EVIDENCE_VIDEO_MAX_SIZE: int = 50 * 1024 * 1024  # 现场视频上限(50MB)
+    EVIDENCE_CHUNK_THRESHOLD: int = 5 * 1024 * 1024  # 分片阈值(5MB)
+    EVIDENCE_CHUNK_SIZE: int = 2 * 1024 * 1024  # 分片大小(2MB)
 
     # ================================================= #
     # ***************** Swagger配置 ***************** #

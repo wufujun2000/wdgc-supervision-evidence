@@ -26,7 +26,7 @@ class BizProjectNodeModel(TenantModelMixin, UserMixin):
     )
 
     project_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("biz_project.id", ondelete="CASCADE"), index=True, nullable=False, comment="项目ID"
+        Integer, ForeignKey("biz_project.id", ondelete="RESTRICT"), index=True, nullable=False, comment="项目ID"
     )
     node_source: Mapped[str] = mapped_column(
         String(16), nullable=False, comment="节点来源(baseline:平台基线 ext:租户扩展)"
@@ -88,10 +88,10 @@ class BizProjectNodeReviewModel(TenantModelMixin, UserMixin):
     )
 
     project_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("biz_project.id", ondelete="CASCADE"), index=True, nullable=False, comment="项目ID"
+        Integer, ForeignKey("biz_project.id", ondelete="RESTRICT"), index=True, nullable=False, comment="项目ID"
     )
     project_node_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("biz_project_node.id", ondelete="CASCADE"), index=True, nullable=False, comment="项目实际节点ID"
+        Integer, ForeignKey("biz_project_node.id", ondelete="RESTRICT"), index=True, nullable=False, comment="项目实际节点ID"
     )
     reviewer_user_id: Mapped[int] = mapped_column(Integer, nullable=False, comment="批注人用户ID(须为项目总监SZ)")
     reviewer_role: Mapped[str] = mapped_column(String(2), default="SZ", nullable=False, comment="批注时项目角色(SZ)")

@@ -21,10 +21,12 @@ from app.common.enums import RET
 from app.core.base_crud import TenantCRUDBase
 from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
-from app.core.tenant_context import TenantRequestContext
+from app.core.tenant_context import TenantRequestContext, cleared_tenant_context
 from app.core.tenant_permission import HAZARD_CODES, has_any_permission, require_permission, require_project_role
 from app.modules.platform.member.crud import MemberIsolatedCRUD
 from app.modules.platform.member.service import for_update_suffix, lock_member_for_update, write_identity_audit
+from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel
+from app.modules.tenant.node_ext.service import ProjectBaselineLockService
 
 from .model import BizProjectMemberHazardModel, BizProjectMemberModel, BizProjectModel
 from .schema import (
@@ -72,21 +74,49 @@ class TenantProjectService:
                 "description": data.description,
             }
         )
+        # m-05：EXPIRE_ON_COMMIT=True 时 commit 后属性过期，先生成响应再提交
+        out = ProjectOutSchema.model_validate(project)
+        project_id = project.id
+        project_tenant_id = project.tenant_id
+        project_code_val = project.project_code
+        project_name_val = project.name
+        project_status_val = project.status
+
+        with cleared_tenant_context():
+            latest_version_id = await self.db.scalar(
+                select(PlatNodeBaselineVersionModel.id)
+                .where(
+                    PlatNodeBaselineVersionModel.status == 1,
+                    PlatNodeBaselineVersionModel.is_deleted.is_(False),
+                )
+                .order_by(PlatNodeBaselineVersionModel.published_time.desc(), PlatNodeBaselineVersionModel.id.desc())
+                .limit(1)
+            )
+        locked_baseline_version_id: int | None = None
+        if latest_version_id is not None:
+            lock_out = await ProjectBaselineLockService(self.db).lock(
+                project_tenant_id,
+                project_id,
+                int(latest_version_id),
+                expected_lock_version=0,
+                commit=False,
+            )
+            locked_baseline_version_id = lock_out.baseline_version_id
+
         await write_identity_audit(
             self.db,
             event_type="project_create",
             source="tenant",
             operator_user_id=self.auth.user.id,
-            tenant_id=project.tenant_id,
+            tenant_id=project_tenant_id,
             detail={
-                "project_id": project.id,
-                "project_code": project.project_code,
-                "name": project.name,
-                "status": project.status,
+                "project_id": project_id,
+                "project_code": project_code_val,
+                "name": project_name_val,
+                "status": project_status_val,
+                "baseline_version_id": locked_baseline_version_id,
             },
         )
-        # m-05：EXPIRE_ON_COMMIT=True 时 commit 后属性过期，先生成响应再提交
-        out = ProjectOutSchema.model_validate(project)
         await self.db.commit()
         return out
 

@@ -14,7 +14,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common import error_codes
@@ -328,18 +328,41 @@ class TenantProjectNodeService:
             category_code=node.category_code,
         )
 
-        now = datetime.now(UTC)
-        node.node_status = (
+        expected_version = (
+            data.expected_lock_version if data.expected_lock_version is not None else node.lock_version
+        )
+        target_status = (
             ProjectNodeStatus.PENDING_RECTIFY.value if data.has_defect else ProjectNodeStatus.CLOSED_NORMAL.value
         )
-        node.has_defect = bool(data.has_defect)
-        node.rectify_deadline = data.rectify_deadline if data.has_defect else None
-        node.submitted_by_user_id = self.auth.user.id
-        node.submitted_role = actor_role
-        node.submitted_at = now
-        node.submit_note = data.submit_note
-        node.lock_version += 1
-        await self.db.flush()
+        now = datetime.now(UTC)
+        res = await self.db.execute(
+            update(BizProjectNodeModel)
+            .where(
+                BizProjectNodeModel.id == node.id,
+                BizProjectNodeModel.tenant_id == tenant_id,
+                BizProjectNodeModel.project_id == project_id,
+                BizProjectNodeModel.is_deleted.is_(False),
+                BizProjectNodeModel.node_status == ProjectNodeStatus.PENDING.value,
+                BizProjectNodeModel.lock_version == expected_version,
+            )
+            .values(
+                node_status=target_status,
+                has_defect=bool(data.has_defect),
+                rectify_deadline=data.rectify_deadline if data.has_defect else None,
+                submitted_by_user_id=self.auth.user.id,
+                submitted_role=actor_role,
+                submitted_at=now,
+                submit_note=data.submit_note,
+                lock_version=expected_version + 1,
+                updated_time=now,
+                updated_id=self.auth.user.id,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if res.rowcount != 1:
+            raise CustomException(msg="节点状态已被并发请求变更，请刷新后重试", code=RET.CONFLICT.code)
+        self.db.expire(node)
+        node = await self._require_node(project_id, node_id)
 
         await write_identity_audit(
             self.db,
@@ -384,13 +407,36 @@ class TenantProjectNodeService:
             category_code=node.category_code,
         )
 
-        node.node_status = ProjectNodeStatus.CLOSED_RECTIFIED.value
-        node.rectified_by_user_id = self.auth.user.id
-        node.rectified_role = actor_role
-        node.rectified_at = datetime.now(UTC)
-        node.rectify_note = data.rectify_note
-        node.lock_version += 1
-        await self.db.flush()
+        expected_version = (
+            data.expected_lock_version if data.expected_lock_version is not None else node.lock_version
+        )
+        now = datetime.now(UTC)
+        res = await self.db.execute(
+            update(BizProjectNodeModel)
+            .where(
+                BizProjectNodeModel.id == node.id,
+                BizProjectNodeModel.tenant_id == tenant_id,
+                BizProjectNodeModel.project_id == project_id,
+                BizProjectNodeModel.is_deleted.is_(False),
+                BizProjectNodeModel.node_status == ProjectNodeStatus.PENDING_RECTIFY.value,
+                BizProjectNodeModel.lock_version == expected_version,
+            )
+            .values(
+                node_status=ProjectNodeStatus.CLOSED_RECTIFIED.value,
+                rectified_by_user_id=self.auth.user.id,
+                rectified_role=actor_role,
+                rectified_at=now,
+                rectify_note=data.rectify_note,
+                lock_version=expected_version + 1,
+                updated_time=now,
+                updated_id=self.auth.user.id,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if res.rowcount != 1:
+            raise CustomException(msg="节点状态已被并发请求变更，请刷新后重试", code=RET.CONFLICT.code)
+        self.db.expire(node)
+        node = await self._require_node(project_id, node_id)
 
         await write_identity_audit(
             self.db,

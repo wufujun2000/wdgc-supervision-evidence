@@ -7,7 +7,7 @@
 import uuid
 
 from redis.asyncio.client import Redis
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +22,7 @@ from app.modules.platform.member.service import (
     SINGLE_ACTIVE_CONFLICT_MSG,
     ensure_not_platform_account,
     execute_owner_transfer,
+    for_update_suffix,
     purge_user_sessions,
     write_identity_audit,
 )
@@ -219,6 +220,30 @@ class EnterpriseService:
             if not owner:
                 raise CustomException(
                     msg="企业无有效拥有者，禁止直接解冻，请使用「补设拥有者并解冻」原子操作",
+                    code=RET.CONFLICT.code,
+                    error_code=error_codes.ENTERPRISE_OWNER_MISSING,
+                )
+            owner_state = (
+                await self.db.execute(
+                    text(
+                        "SELECT m.status AS member_status, m.is_deleted AS member_deleted,"
+                        " u.status AS user_status, u.is_deleted AS user_deleted"
+                        " FROM biz_tenant_member m JOIN sys_user u ON u.id = m.user_id"
+                        " WHERE m.id = :mid AND m.tenant_id = :tid"
+                        f"{for_update_suffix(self.db)}"
+                    ),
+                    {"mid": owner["member_id"], "tid": id},
+                )
+            ).mappings().first()
+            if (
+                not owner_state
+                or owner_state["member_deleted"]
+                or int(owner_state["member_status"]) != 0
+                or owner_state["user_deleted"]
+                or int(owner_state["user_status"]) != 0
+            ):
+                raise CustomException(
+                    msg="企业当前拥有者账号或成员已停用，禁止直接解冻，请先恢复账号或使用「补设拥有者并解冻」原子操作",
                     code=RET.CONFLICT.code,
                     error_code=error_codes.ENTERPRISE_OWNER_MISSING,
                 )

@@ -77,4 +77,4 @@ class BizProjectMemberHazardModel(TenantModelMixin):
     project_member_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("biz_project_member.id", ondelete="CASCADE"), index=True, nullable=False, comment="项目成员任命ID"
     )
-    hazard_code: Mapped[str] = mapped_column(String(2), nullable=False, comment="危大类别编码(01~12)")
+    hazard_code: Mapped[str] = mapped_column(String(2), nullable=False, comment="危大类别编码(01~11)")

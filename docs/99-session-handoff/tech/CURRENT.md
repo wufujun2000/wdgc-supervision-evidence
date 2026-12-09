@@ -1,44 +1,41 @@
 # 技术团队会话交接指针（CURRENT）
 
 > **维护归属**：仅限**技术开发团队 Agent** 覆写更新（专家侧严禁修改）｜**定位**：非权威导读指针（唯一真值认协同仓 `baseline/`、`STATUS.md` 与工程仓 `docs/03-architecture/`、`docs/01-review-reports/`）。  
-> **最后更新**：2026-12-05（对应工程仓 `main` `b189484` ／ 协同仓 `main` `e3695ed`）
+> **最后更新**：2026-12-09（对应工程仓分支 `feat/t0009-tech-debt-and-relock` ／ 协同仓 `main` `ead3361`）
 
 ---
 
 ## 1. 当前双仓水位与主线状态
 
-- **文档治理（2026-12-04～05，已闭环）**：`docs/02-prd/` 冻结（`3762061`）、`docs/01-review-reports/_archive/` 归档及 `AGENTS.md` 第 7 条（`62d371d` / `4630f83`）均已通过专家复核并在协同仓 `STATUS.md`（`840fc6f`）闭环；`docs/06-collaboration/` 与 `docs/04-baseline-data/_archive/`（10 份旧 347 JSON）已同步归档并入 `.rgignore`（`6d20d7a`）。
-- **DEC-005 §五 / 门禁 G-01 落地（`b189484`）**：后端继续保留未标 `min_duty_role` 返 `409 NODE_DUTY_ROLE_UNLABELED` 强门禁；已补齐平台节点库 API + 菜单迁移（单头 `f2a3b4c5d6e7`）+ `platform-web` 复制草稿/批量定标页面、`scripts/seed_test_baseline_v09.py` 及 `environment-isolation-and-production-initialization.md` G-01 上线核验项；本机 `wdgc_supervision_test` 已升至 `f2a3b4c5d6e7` 并灌入 `v0.9-test-sa`（215 条全标 SA）。
-- **工程仓 `main`**：已通过第三方独立复核 [`E-review-hardening-and-dec005-prep-recheck-2026-12-04.md`](../01-review-reports/E-review-hardening-and-dec005-prep-recheck-2026-12-04.md)（`4ef4d93` · **`Approve with Minor Comments`**，0 阻塞项），将 `feat/hardening-and-dec005-prep`（`9a7afa2`）合入 `main`（`4b226f8`），并追加 1 行前向修复 `d7cf626`（迁移 `e1f2a3b4c5d6` 第 177 行外键改用 `op.f(...)` 自动截断以适配 MySQL 64 字符标识符上限）。
-- **核心基线锚点**：Alembic 单头 `f2a3b4c5d6e7`；新版 B6 契约 `2026-12-03-dec005-v2`（SSOT 指纹 `69987cc97888352a1bac8737b9b2b610ecc83f5c4ecc2ae30b3679b1d574698b`，原文 SHA256 `1de6154043a95b3c1f698794d70ed1aaada4cc6da40924b7c16b708e70d03bd9`，`--check` 零漂移）。
-- **实跑验证证据**：
-  - 阶段一/二验收报告 [`hardening-and-dec005-prep-verification-2026-12-03.md`](../05-verification/hardening-and-dec005-prep-verification-2026-12-03.md)（全量 SQLite `857 passed`、`platform-web` 51/51＋build、`mp-app` `mp-weixin`/`h5` build 通过）；
-  - `d7cf626` 修复后重跑：`test_migrations.py` + `test_stage2_dec005_readiness.py` `6 passed`，真实 MySQL 8.0（`127.0.0.1:3307` `wdgc_supervision_test`）`alembic upgrade head` 升至 `e1f2a3b4c5d6 (head)`，3 组 MySQL 并发与 B1 套件 **`12 passed in 17.08s`（0 failed, 0 skipped）**；真机微信实拍仍待 B2/B3 PoC。
-- **协同仓 `main`**：已按 `d7cf626` 逐字节覆盖新版 `RULE-03` 并刷新 `STATUS.md`，正式解锁产品原样嵌入 `00-prd-v3.0-master.md` 第 6 章。
+- **工程仓 `T-0009`（分支 `feat/t0009-tech-debt-and-relock`，待专家独立复核后合入 `main`）**：
+  1. **清零专家 `4ef4d93 §5` 全部 7 项随行建议**：`biz_project_node` 提交/销项条件乐观锁 `lock_version`（`rowcount != 1` 返 `409`）；`EnterpriseService.unfreeze` 校验 Owner 成员/账号有效态 ＋ `PlatformUserAdminService.change_user_status` 写后 `NOT EXISTS` 复核；`MediaEvidenceMeta` `B304` 精确校验 17 位本地毫秒及 `B105/attach_tag` 文件名标识；`biz_project_node` / `biz_project_node_review` 3 处外键收紧为 `RESTRICT` ＋ `hazard_code` 注释对齐 `(01~11)`（新单头迁移 `b4c5d6e7f8a9`）；`LoginService.refresh_token` 停用分支补 `401 USER_DISABLED` 与会话清退＋4 处补测；`platform-web` 解绑微信校验与 `mp-app` `chooseImage` 降级 `10MB` 拦截。
+  2. **解除 `.mp4` 与大文件上传配置阻塞**：`setting.py` 放开 `.mp4`/`.pdf` 与 `50MB` 及 `EVIDENCE_*` 细粒度常量（同步补齐 `dual-environment-configuration-design.md` §6.6）；`upload_util.py` 补充 `video/mp4`、`ftyp` 魔数检测与 `.jpeg` 兼容。
+  3. **`DEC-005 §五` 在监项目基线换锁（`relock`）与建项自动锁版**：新增 `node_ext/controller.py`（`GET /baseline-lock`、`GET /available-versions`、`GET /diff`、`POST /relock`），`relock` 严格仅作用于换锁后新选加节点、绝不改写存量节点快照；`TenantProjectService.create_project` 新建项目时若存在最新已发布基线则同事务自动锁定。
+  4. **清零 `7d1261e`（`T-0008`）3 项 P1 + 2 组 P2**：`M-01` 双向域隔离（`UserService._set_user_roles` 拦截在职租户成员分配平台角色、`node_library/controller.py` 注入 `require_platform_domain_only` 保护全 7 端点并对齐 `successResponse` 201 静态护栏）；`M-02` `seed_test_baseline_v09.py` 显式锁定 `ENVIRONMENT`；`M-03` 生产空态去除测试脚本/库名暴露；`L-01` 架构文档单头号、`data_inventory.py` 注释及前端“已归档只读”标签；`L-02` 脚本软删同名拦截/实际角色分布及 `node_library` `ilike` 通配符转义。
+- **核心基线锚点**：Alembic 单头 `b4c5d6e7f8a9`；新版 B6 契约 `2026-12-03-dec005-v2`（SSOT 指纹 `69987cc97888352a1bac8737b9b2b610ecc83f5c4ecc2ae30b3679b1d574698b`，`--check` 零漂移）。
+- **最新实跑验证实录（2026-12-09）**：
+  - 后端全量（SQLite + fakeredis）：`873 passed, 14 skipped`（0 failed）；
+  - 真实 MySQL 8.0（`127.0.0.1:3307` `wdgc_supervision_test`）：`alembic upgrade head` → `b4c5d6e7f8a9 (head)`、`e1f2a3b4c5d6 ↔ b4c5d6e7f8a9` 三连迁移往返通过、`compare_metadata` 零差异（`[]`）、3 组 MySQL 套件 `12 passed in 20.37s`（0 failed, 0 skipped）；
+  - `ruff check --no-fix`（本次全量改动文件）：`All checks passed!`；`generate_prd_ch6_contract.py --check` 退出码 `0`；
+  - `platform-web`：`vitest` `7 passed (57 tests)`、`vue-tsc --noEmit` 与 `npm run build` 均退出码 `0`；`mp-app` `vue-tsc --noEmit` 退出码 `0`。
+- **协同仓 `main`（`ead3361`）**：PRD v3.0 阶段 A 专家（`T-0013` `b5a73ea`）与技术（`T-0014` `7f14cd5`）首轮评审已闭环，产品正按拍板口径在 `T-0001` 推进修订与阶段 B 原型。
 
 ## 2. 下一会话必读入口（5 个）
 
 1. 双仓规则：[`AGENTS.md`](../../AGENTS.md) 与协同仓 [`AGENTS.md`](../../../wdgc-supervision-evidence-collab/AGENTS.md)
 2. 最新最高业务裁决与新版第 6 章：协同仓 [`DEC-005`](../../../wdgc-supervision-evidence-collab/baseline/decisions/DEC-005-一期履职留痕业务边界与口径总定调.md)、[`RULE-03`](../../../wdgc-supervision-evidence-collab/baseline/domain-rules/03-PRD第6章数据规范与存储契约（B6定稿只读副本）.md)
-3. 放行复核报告与验收报告：[`E-review-hardening-and-dec005-prep-recheck-2026-12-04.md`](../01-review-reports/E-review-hardening-and-dec005-prep-recheck-2026-12-04.md)、[`hardening-and-dec005-prep-verification-2026-12-03.md`](../05-verification/hardening-and-dec005-prep-verification-2026-12-03.md)
+3. 工程仓现行评审与验证报告：[`E-review-g01-node-library-and-migrations-2026-12-07.md`](../01-review-reports/E-review-g01-node-library-and-migrations-2026-12-07.md)、[`E-review-hardening-and-dec005-prep-recheck-2026-12-04.md`](../01-review-reports/E-review-hardening-and-dec005-prep-recheck-2026-12-04.md)
 4. B6 契约生成物：[`docs/07-contracts/prd-v3-ch6-evidence-contract.md`](../07-contracts/prd-v3-ch6-evidence-contract.md)
 5. 全局看板与双环境配置规范：协同仓 [`STATUS.md`](../../../wdgc-supervision-evidence-collab/STATUS.md)、[`dual-environment-configuration-design.md`](../03-architecture/dual-environment-configuration-design.md)
 
-## 3. 当前高优未闭环待办（B2/B3 与专家 `4ef4d93` §5 七项随行建议）
+## 3. 当前待推进技术事项（B2/B3 与看板待办）
 
-1. **B2/B3 证据上传直传与微信真机 PoC**：建设分片上传（2 MB/片、>5 MB 分片；解除 `setting.py` 10 MB 与 `.mp4` 限制）、流式 `SHA256` + UTC 毫秒固化接口，并在物理真机补齐 30s/60s 录像码率、纸质翻拍清晰度与弱网续传实测。
-2. **专家 `4ef4d93` §5.1 中优建议（4 项，B2/B3 证据落库前补齐）**：
-   - `biz_project_node` 状态流转（`submit_project_node` / `rectify_close_project_node`）将 `lock_version` 落到条件乐观锁更新（`rowcount != 1` 返 `409`）；
-   - `EnterpriseService.unfreeze` 校验 Owner 账号及成员有效态 + `PlatformUserAdminService.change_user_status` 补写后 `NOT EXISTS` 复核；
-   - `MediaEvidenceMeta` `B304` 校验收严（文件名 `yyyyMMddHHmmssSSS` 与 `B007` 毫秒一致；`B105="QZ"` 等漏带文件名附加标识时拦截）；
-   - 评估将 `biz_project_node` / `biz_project_node_review` 外键 `ondelete="CASCADE"` 改 `RESTRICT`。
-3. **专家 `4ef4d93` §5.2 低优建议（3 项）**：
-   - 补 `websocket_authenticate` 拦 `pwd_must_change`、`change_password` 5 错锁、扩展节点软删同名 409 三处单测，及 `LoginService.refresh_token` `user.status == 1` 补 `USER_DISABLED` 与清退会话；
-   - `platform-web` 解绑微信正则统一 `min_length=2`、`mp-app` `chooseImage` 降级分支补 `10MB` 拦截、同步产品账密登录 `pc` 7 天会话口径、后续对齐 `RULE-01 v1.2` 企业审计委托与 `revoke_admin` `EX-04` 踢会话；
-   - `tenant/project/model.py` 第 80 行列注释 `(01~12)` 改为 `(01~11)`。
-4. **跨仓产品协同**：跟进协同仓 `00-prd-v3.0-master.md` 第二段正文及双端交互原型送审与 `reviews/00-prd-v3.0-master/` 首轮评审。
+1. **`T-0009` 待复核合入**：等待评审专家对 `feat/t0009-tech-debt-and-relock` 出具独立复核结论并放行合入 `main`。
+2. **`T-0010` 微信小程序真机联调与 D-04 实拍 PoC**：端到端验证 C4 `login_code`、多机型 30s/60s 录像体积与翻拍清晰度（需确认测试号 AppID 与物理真机条件）。
+3. **`T-0012` 治理补档与只读盘点**：补写 `D2 FastapiAdmin` 选型 ADR 并在 `wdgc_supervision_test` 执行首次只读 `data_inventory.py` 盘点。
+4. **B2/B3 对齐 `T-0013/T-0014` 拍板增量**：`mp-password-login` 专用渠道端点、`rectify_close_project_node` 非原留证人 `SA` 拦截、`list_project_nodes` `SA` 可见范围收紧、3 项新增租户可委托权限码与 `module_platform:enterprise:transfer` 对齐、`ProjectNodeReviewCreateSchema` 收紧至 500 字，以及阿里云 OSS / 雨云 ROS Object Lock（WORM）实测选型。
 
 ## 4. 本机 / 运行环境注意事项
 
-- 未获当次明确授权禁止对真实库执行 `scripts/reset_test_data.py --execute`；本机工程仓存在 4 个未跟踪前端 `.env*` 文件勿触碰提交，环境边界见 [`docs/development-environment-setup.md`](../development-environment-setup.md)。重置或换机重建本地测试库后，按 README §四 执行 `alembic upgrade head` 与 `scripts/seed_test_baseline_v09.py` 初始化菜单及 `v0.9-test-sa`。
+- 未获当次明确授权禁止对真实库执行 `scripts/reset_test_data.py --execute`；本机工程仓存在 4 个未跟踪前端 `.env*` 文件勿触碰提交，环境边界见 [`docs/development-environment-setup.md`](../development-environment-setup.md)。本地 MySQL `wdgc_supervision_test` 当前已升至 `b4c5d6e7f8a9 (head)`。
 - 严守目录隔离：`docs/06-collaboration/` 已冻结、`docs/99-session-handoff/expert/` 不读不改、协同仓 `reference-materials/` 默认不扫原件。

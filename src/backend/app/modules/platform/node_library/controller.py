@@ -4,13 +4,18 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, status
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common import error_codes
+from app.common.enums import RET
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
-from app.core.dependencies import AuthPermission, db_getter
+from app.core.dependencies import AuthPermission, db_getter, get_current_user
+from app.core.exceptions import CustomException
 from app.core.router_class import OperationLogRoute
 from app.core.tenant_context import cleared_tenant_context
+from app.modules.tenant.member.model import BizTenantMemberModel
 
 from .schema import (
     BaselineVersionCloneSchema,
@@ -23,7 +28,43 @@ from .schema import (
 )
 from .service import BaselineService
 
-NodeLibraryRouter = APIRouter(route_class=OperationLogRoute, prefix="/node-library", tags=["平台-标准节点库"])
+
+async def require_platform_domain_only(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+) -> AuthSchema:
+    """M-01 纵深域隔离：阻止任何租户绑定账号或带租户上下文请求进入平台标准节点库。"""
+    if auth.user.tenant_id is not None:
+        raise CustomException(
+            msg="租户成员账号禁止访问平台标准节点库（平台域与租户域严格隔离）",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+        )
+    with cleared_tenant_context():
+        active_member_id = await db.scalar(
+            select(BizTenantMemberModel.id)
+            .where(
+                BizTenantMemberModel.user_id == auth.user.id,
+                BizTenantMemberModel.status == 0,
+                BizTenantMemberModel.is_deleted.is_(False),
+            )
+            .limit(1)
+        )
+    if active_member_id is not None:
+        raise CustomException(
+            msg="在职租户成员账号禁止访问平台标准节点库（平台域与租户域严格隔离）",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+        )
+    return auth
+
+
+NodeLibraryRouter = APIRouter(
+    route_class=OperationLogRoute,
+    prefix="/node-library",
+    tags=["平台-标准节点库"],
+    dependencies=[Depends(require_platform_domain_only)],
+)
 
 
 @NodeLibraryRouter.get(
@@ -40,12 +81,7 @@ async def list_versions_controller(
         return SuccessResponse(data=result, msg="查询基线版本列表成功")
 
 
-@NodeLibraryRouter.post(
-    "/versions",
-    status_code=status.HTTP_201_CREATED,
-    summary="新建标准节点基线草稿版本",
-    response_model=ResponseSchema[BaselineVersionOutSchema],
-)
+@NodeLibraryRouter.post("/versions", status_code=status.HTTP_201_CREATED, summary="新建标准节点基线草稿版本", response_model=ResponseSchema[BaselineVersionOutSchema])
 async def create_draft_version_controller(
     _auth: Annotated[AuthSchema, Depends(AuthPermission(["module_platform:node_library:create"]))],
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -53,15 +89,10 @@ async def create_draft_version_controller(
 ) -> JSONResponse:
     with cleared_tenant_context():
         result = await BaselineService(db).create_draft_version(data)
-        return SuccessResponse(data=result, msg="创建基线草稿成功", status_code=status.HTTP_201_CREATED)
+        return SuccessResponse(result, "创建基线草稿成功", RET.OK.code, status.HTTP_201_CREATED)
 
 
-@NodeLibraryRouter.post(
-    "/versions/{version_id}/clone",
-    status_code=status.HTTP_201_CREATED,
-    summary="复制已发布基线版本为新草稿",
-    response_model=ResponseSchema[BaselineVersionOutSchema],
-)
+@NodeLibraryRouter.post("/versions/{version_id}/clone", status_code=status.HTTP_201_CREATED, summary="复制已发布基线版本为新草稿", response_model=ResponseSchema[BaselineVersionOutSchema])
 async def clone_version_controller(
     _auth: Annotated[AuthSchema, Depends(AuthPermission(["module_platform:node_library:create"]))],
     db: Annotated[AsyncSession, Depends(db_getter)],
@@ -70,7 +101,7 @@ async def clone_version_controller(
 ) -> JSONResponse:
     with cleared_tenant_context():
         result = await BaselineService(db).clone_version_to_draft(version_id, data)
-        return SuccessResponse(data=result, msg="复制基线版本草稿成功", status_code=status.HTTP_201_CREATED)
+        return SuccessResponse(result, "复制基线版本草稿成功", RET.OK.code, status.HTTP_201_CREATED)
 
 
 @NodeLibraryRouter.post(

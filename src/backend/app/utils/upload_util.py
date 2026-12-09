@@ -73,6 +73,7 @@ MIME_TYPE_MAPPING = {
     "application/msword": ".doc",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/pdf": ".pdf",
+    "video/mp4": ".mp4",
     "text/plain": ".txt",
     "text/csv": ".csv",
 }
@@ -190,6 +191,8 @@ class UploadUtil:
             return "application/pdf"
         if content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
             return "application/msword"
+        if len(content) >= 12 and content[4:8] == b"ftyp":
+            return "video/mp4"
         return None
 
     @classmethod
@@ -229,7 +232,8 @@ class UploadUtil:
         detected_type = cls.detect_file_type(content)
         if detected_type:
             expected_ext = MIME_TYPE_MAPPING.get(detected_type, "")
-            if expected_ext and expected_ext != claimed_extension.lower():
+            normalized_ext = ".jpg" if claimed_extension.lower() == ".jpeg" else claimed_extension.lower()
+            if expected_ext and expected_ext != normalized_ext:
                 logger.warning(f"文件类型不匹配: 声明扩展名={claimed_extension}, 检测类型={detected_type}")
         return True
 

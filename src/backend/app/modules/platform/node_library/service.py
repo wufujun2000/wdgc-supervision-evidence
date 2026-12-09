@@ -401,11 +401,12 @@ class BaselineService:
                 raise CustomException(msg=f"最低履职角色筛选项无效: {min_duty_role!r}", code=RET.ERROR.code)
             stmt = stmt.where(PlatStandardNodeModel.min_duty_role == min_duty_role)
         if keyword and keyword.strip():
-            kw = f"%{keyword.strip()}%"
+            escaped = keyword.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            kw = f"%{escaped}%"
             stmt = stmt.where(
                 or_(
-                    PlatStandardNodeModel.node_code.ilike(kw),
-                    PlatStandardNodeModel.process_name.ilike(kw),
+                    PlatStandardNodeModel.node_code.ilike(kw, escape="\\"),
+                    PlatStandardNodeModel.process_name.ilike(kw, escape="\\"),
                 )
             )
         stmt = stmt.order_by(PlatStandardNodeModel.volume, PlatStandardNodeModel.seq)

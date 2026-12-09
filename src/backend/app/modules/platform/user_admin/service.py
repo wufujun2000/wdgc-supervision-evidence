@@ -156,6 +156,28 @@ class PlatformUserAdminService:
                     text("UPDATE sys_user SET status = :status WHERE id = :uid"),
                     {"status": int(data.status), "uid": user_id},
                 )
+                if data.status == 1:
+                    still_safe = (
+                        await self.db.execute(
+                            text(
+                                "SELECT 1 FROM sys_user u WHERE u.id = :uid"
+                                " AND NOT EXISTS ("
+                                "SELECT 1 FROM biz_tenant_member m"
+                                " JOIN biz_tenant_owner o ON o.member_id = m.id AND o.tenant_id = m.tenant_id AND o.is_deleted = FALSE"
+                                " JOIN plat_enterprise e ON e.id = m.tenant_id AND e.is_deleted = FALSE"
+                                " WHERE m.user_id = u.id AND m.status = 0 AND m.is_deleted = FALSE AND e.status = 1"
+                                f"){for_update_suffix(self.db)}"
+                            ),
+                            {"uid": user_id},
+                        )
+                    ).scalar()
+                    if still_safe is None:
+                        await self.db.rollback()
+                        raise CustomException(
+                            msg="该账号当前为有效企业唯一拥有者，须先移交所有权后再全站停用",
+                            code=RET.CONFLICT.code,
+                            error_code=error_codes.OWNER_MUST_TRANSFER_FIRST,
+                        )
                 await write_identity_audit(
                     self.db,
                     event_type="user_status_change",

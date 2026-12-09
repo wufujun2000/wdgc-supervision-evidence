@@ -221,4 +221,34 @@ describe("platform node library page", () => {
     expect(vm.currentVersion?.id).toBe(2);
     expect(vm.nodes.map((n) => n.node_code)).toEqual(["A-2-1"]);
   });
+
+  it("M-03：生产构建版本空态不得暴露测试脚本命令与测试库名", async () => {
+    vi.stubEnv("DEV", false);
+    try {
+      api.listVersions.mockResolvedValue(response([]));
+      await mountPage();
+      const text = wrapper?.text() ?? "";
+      expect(text).toContain("暂无标准节点基线版本");
+      expect(text).toContain("G-01");
+      expect(text).not.toContain("seed_test_baseline_v09.py");
+      expect(text).not.toContain("wdgc_supervision_test");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("L-01：右侧标题栏对已归档版本（status === 2）应正确显示已归档只读", async () => {
+    const archivedV0: BaselineVersionItem = {
+      ...publishedV1,
+      id: 9,
+      version_code: "v0.8-archived",
+      status: 2,
+    };
+    api.listVersions.mockResolvedValue(response([archivedV0]));
+    api.listNodes.mockResolvedValue(response([sampleNode("A-1-1", 9, "SA")]));
+
+    await mountPage();
+    const labels = wrapper?.findAll("fa-status-tag-stub").map((item) => item.attributes("label")) ?? [];
+    expect(labels).toContain("已归档只读");
+  });
 });

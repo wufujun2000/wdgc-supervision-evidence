@@ -6,7 +6,7 @@
 | 编制日期 | 2026-11-29（2026-12-05 适配 `DEC-005 §五` 门禁 `G-01`） |
 | 适用范围 | 开发测试与生产环境的 MySQL、Redis、配置凭证、数据库迁移、系统种子、业务基线和测试数据 |
 | 适用工程 | `src/backend`、`deploy/dev`、后续生产部署配置 |
-| 关联基线 | DEC-001~DEC-005、ADR-001、ADR-002（Alembic 单头 `f2a3b4c5d6e7`）；当前 schema 仍无 `data_origin` 来源列，生产环境尚未初始化 |
+| 关联基线 | DEC-001~DEC-005、ADR-001、ADR-002（Alembic 单头 `b4c5d6e7f8a9`）；当前 schema 仍无 `data_origin` 来源列，生产环境尚未初始化 |
 
 ## 1. 目的与边界
 

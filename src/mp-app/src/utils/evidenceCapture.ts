@@ -98,6 +98,11 @@ export function capturePhotoFromCamera(count = 1): Promise<CapturedPhotoItem[]> 
           tempFilePath,
           size: Number((files[idx] as { size?: number } | undefined)?.size ?? 0),
         }))
+        const oversized = items.find((i) => i.size > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES)
+        if (oversized) {
+          reject(new Error(`单张照片超过 ${EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES / 1024 / 1024}MB 上限`))
+          return
+        }
         resolve(items)
       },
       fail: err => reject(err),

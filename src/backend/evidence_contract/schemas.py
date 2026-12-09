@@ -36,6 +36,7 @@ from evidence_contract.naming import (
     check_date_dir,
     check_media_filename,
     check_node_category_consistency,
+    format_shot_time,
 )
 from evidence_contract.retention import RetentionDecision, resolve_retention
 
@@ -258,6 +259,11 @@ class MediaEvidenceMeta(BaseModel):
                 raise ValueError(f"B304 文件名头字段与 B001~B005 元数据不一致: {filename!r}")
             if not SHOT_TIME_SEGMENT_PATTERN.match(fn_time):
                 raise ValueError(f"B304 文件名时间戳段须为 17 位毫秒(yyyyMMddHHmmssSSS)加可选序号: {filename!r}")
+            expected_shot_ts = format_shot_time(self.shot_at)
+            if fn_time[:17] != expected_shot_ts:
+                raise ValueError(
+                    f"B304 文件名时间戳({fn_time[:17]})与 B007 本地毫秒时间({expected_shot_ts})不一致: {filename!r}"
+                )
             if fn_time[:8] != date_dir:
                 raise ValueError(f"B304 文件名日期与目录日期不一致: {filename!r}")
             if len(parts) == 7:
@@ -280,10 +286,11 @@ class MediaEvidenceMeta(BaseModel):
             if ".." in base_doc or not DOC_NO_PATTERN.match(base_doc):
                 raise ValueError(f"B304 纸质单据文件名单据编号段非法: {filename!r}")
 
-        if self.attach_tag is not None and file_tag is not None and file_tag is not self.attach_tag:
-            raise ValueError(f"B304 文件名标识({file_tag})与 attach_tag({self.attach_tag})不一致")
-        if self.rectify_flag is not None and file_tag is not None and file_tag is not AttachTag(self.rectify_flag):
-            raise ValueError(f"B304 文件名标识({file_tag})与 B105({self.rectify_flag})不一致")
+        if self.media_kind in (MediaKind.PHOTO, MediaKind.VIDEO):
+            if self.attach_tag is not None and file_tag is not self.attach_tag:
+                raise ValueError(f"B304 文件名标识({file_tag})与 attach_tag({self.attach_tag})不一致")
+            if self.rectify_flag is not None and file_tag is not AttachTag(self.rectify_flag):
+                raise ValueError(f"B304 文件名标识({file_tag})与 B105({self.rectify_flag})不一致")
 
         # 4. DEC-005：常规 P 类节点仅限照片；标记隐患/险情/应急/事故或 00 非清单场景允许视频(.MP4)
         tags = self.effective_tags()

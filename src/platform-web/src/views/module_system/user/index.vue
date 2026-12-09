@@ -748,8 +748,7 @@ async function handleUnbindWx(row: UserInfo) {
       {
         confirmButtonText: "确认解绑",
         cancelButtonText: "取消",
-        inputPattern: /\S+/,
-        inputErrorMessage: "请填写解绑原因",
+        inputValidator: (v: string) => (v && v.trim().length >= 2 ? true : "请填写至少 2 个字符的解绑原因"),
         draggable: true,
       }
     );
