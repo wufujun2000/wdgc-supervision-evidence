@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from io import BytesIO
 
@@ -18,6 +19,9 @@ from openpyxl import Workbook
 from test_tenant_adr001 import _grant_menu_permissions
 from test_tenant_platform_api import _login, _mk_user, _provision, _session_keys, _snapshot, _token
 
+from app.core.database import async_db_session
+from app.modules.system.user.model import UserRolesModel
+
 pytest_plugins = ["test_tenant_platform_api", "test_tenant_isolation"]
 
 
@@ -27,6 +31,44 @@ def _bind(client: TestClient, headers: dict, tenant_id: int, user_id: int) -> di
     )
     assert resp.status_code < 300, resp.text
     return resp.json()["data"]
+
+
+def _grant_legacy_dual_role_in_db(client: TestClient, admin_headers: dict, uid: int, wanted: set[str]) -> None:
+    """直接写入 UserRolesModel 模拟历史存量双栖账号（避开 M-01 对新增分配的拦截）。"""
+    tree = client.get("/system/menu/tree", headers=admin_headers).json()["data"]
+    found: dict[str, int] = {}
+
+    def walk(nodes):
+        for node in nodes:
+            if node.get("permission") in wanted:
+                found[node["permission"]] = node["id"]
+            walk(node.get("children") or [])
+
+    walk(tree)
+    assert set(found) == wanted
+    menu_ids = list(found.values())
+    role = client.post(
+        "/system/role/create",
+        json={"name": f"存量双栖-{uuid.uuid4().hex[:6]}", "code": f"LEG_{uuid.uuid4().hex[:8]}", "menu_ids": menu_ids},
+        headers=admin_headers,
+    )
+    assert role.json()["success"] is True, role.text
+    role_id = int(role.json()["data"]["id"])
+    assert (
+        client.put(
+            "/system/role/permission",
+            json={"role_ids": [role_id], "menu_ids": menu_ids, "data_scope": 3},
+            headers=admin_headers,
+        ).json()["success"]
+        is True
+    )
+
+    async def _insert() -> None:
+        async with async_db_session() as db:
+            db.add(UserRolesModel(user_id=uid, role_id=role_id))
+            await db.commit()
+
+    asyncio.run(_insert())
 
 
 def _freeze(client: TestClient, headers: dict, tenant_id: int) -> None:
@@ -110,7 +152,7 @@ class TestC1FrozenDefaultResolution:
         uid, username, password = _mk_user(test_client, auth_headers)
         # B-04：先绑普通账号，再模拟存量双栖授予平台权限，验证认证层 C1 纵深防御仍生效
         _bind(test_client, auth_headers, ent["id"], uid)
-        _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
+        _grant_legacy_dual_role_in_db(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
 
         # 新增具备平台权限的账号禁止直绑进租户（B-04，在企业未冻结前验证专属错误码）
         uid_new, _, _ = _mk_user(test_client, auth_headers)
@@ -141,7 +183,7 @@ class TestC1FrozenDefaultResolution:
         ent = _provision(test_client, auth_headers)
         uid, username, password = _mk_user(test_client, auth_headers)
         _bind(test_client, auth_headers, ent["id"], uid)
-        _grant_menu_permissions(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
+        _grant_legacy_dual_role_in_db(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
         _freeze(test_client, auth_headers, ent["id"])
 
         headers = _login(test_client, username, password)

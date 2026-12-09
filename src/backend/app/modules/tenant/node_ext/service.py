@@ -11,24 +11,35 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common import error_codes
 from app.common.enums import RET
+from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
+from app.core.tenant_context import TenantRequestContext, cleared_tenant_context
+from app.core.tenant_permission import has_any_permission, require_permission, require_project_role
+from app.modules.platform.member.service import write_identity_audit
 from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel
-from app.modules.platform.node_library.schema import StandardNodeOutSchema
+from app.modules.platform.node_library.schema import BaselineVersionOutSchema, StandardNodeOutSchema
 from app.modules.platform.node_library.service import BaselineService
 from app.modules.tenant.node_ext.model import BizProjectBaselineLockModel, BizTenantNodeExtModel
 from app.modules.tenant.node_ext.schema import (
     AssembledNodeLibrarySchema,
+    BaselineLockDetailOutSchema,
     BaselineLockOutSchema,
+    BaselineNodeDiffItemSchema,
+    ProjectBaselineDiffOutSchema,
+    ProjectBaselineLockSummaryOutSchema,
+    ProjectBaselineRelockOutSchema,
+    ProjectBaselineRelockSchema,
     TenantNodeExtCreateSchema,
     TenantNodeExtOutSchema,
 )
 from app.modules.tenant.project.model import BizProjectModel
+from app.modules.tenant.project_node.model import BizProjectNodeModel
 from evidence_contract import CATEGORY_BY_VOLUME
 
 
@@ -275,3 +286,270 @@ class ProjectBaselineLockService:
             standard_nodes=[StandardNodeOutSchema.model_validate(node) for node in standard_nodes],
             extension_nodes=[TenantNodeExtOutSchema.model_validate(ext) for ext in extensions],
         )
+
+
+class TenantProjectBaselineService:
+    """租户侧项目基线锁定查询、差异比对与换锁（relock）业务服务（DEC-005 §五）。"""
+
+    _RELOCK_NOTE = "基线换锁严格仅作用于换锁后新选加的项目节点，既有项目节点快照保持不变。"
+
+    def __init__(self, auth: AuthSchema, db: AsyncSession) -> None:
+        self.auth = auth
+        self.db = db
+
+    @staticmethod
+    def _require_tenant_id() -> int:
+        return TenantRequestContext.require_tenant_id()
+
+    async def _require_project(self, tenant_id: int, project_id: int) -> BizProjectModel:
+        project = (
+            await self.db.execute(
+                select(BizProjectModel).where(
+                    BizProjectModel.id == project_id,
+                    BizProjectModel.tenant_id == tenant_id,
+                    BizProjectModel.is_deleted.is_(False),
+                )
+            )
+        ).scalar_one_or_none()
+        if project is None:
+            raise CustomException(msg="项目不存在或无权访问", code=RET.NOT_FOUND.code)
+        return project
+
+    async def _require_read_access(self, project_id: int) -> None:
+        if not await has_any_permission(self.db, {"project_manage", "project_member_assign"}):
+            await require_project_role(self.db, project_id)
+
+    async def _count_existing_nodes(self, tenant_id: int, project_id: int) -> int:
+        count = await self.db.scalar(
+            select(func.count(BizProjectNodeModel.id)).where(
+                BizProjectNodeModel.tenant_id == tenant_id,
+                BizProjectNodeModel.project_id == project_id,
+                BizProjectNodeModel.is_deleted.is_(False),
+            )
+        )
+        return int(count or 0)
+
+    async def _load_version_map(self, version_ids: set[int]) -> dict[int, PlatNodeBaselineVersionModel]:
+        if not version_ids:
+            return {}
+        with cleared_tenant_context():
+            rows = (
+                await self.db.scalars(
+                    select(PlatNodeBaselineVersionModel).where(PlatNodeBaselineVersionModel.id.in_(version_ids))
+                )
+            ).all()
+        return {row.id: row for row in rows}
+
+    @staticmethod
+    def _to_detail(
+        lock: BizProjectBaselineLockModel | BaselineLockOutSchema,
+        version_map: dict[int, PlatNodeBaselineVersionModel],
+    ) -> BaselineLockDetailOutSchema:
+        ver = version_map.get(lock.baseline_version_id)
+        return BaselineLockDetailOutSchema(
+            id=lock.id,
+            project_id=lock.project_id,
+            baseline_version_id=lock.baseline_version_id,
+            lock_version=lock.lock_version,
+            status=lock.status,
+            locked_time=lock.locked_time,
+            replaced_time=lock.replaced_time,
+            baseline_version_code=ver.version_code if ver else f"v#{lock.baseline_version_id}",
+            baseline_version_name=ver.name if ver else "",
+        )
+
+    async def list_published_versions(self, project_id: int) -> list[BaselineVersionOutSchema]:
+        """列出可供本项目锁定/换锁的已发布平台标准基线版本。"""
+        tenant_id = self._require_tenant_id()
+        await self._require_project(tenant_id, project_id)
+        await self._require_read_access(project_id)
+        with cleared_tenant_context():
+            versions = await BaselineService(self.db).list_versions()
+        return [item for item in versions if item.status == 1]
+
+    async def get_lock_summary(self, project_id: int) -> ProjectBaselineLockSummaryOutSchema:
+        """查询项目当前锁定基线与历史换锁台账。"""
+        tenant_id = self._require_tenant_id()
+        await self._require_project(tenant_id, project_id)
+        await self._require_read_access(project_id)
+
+        locks = list(
+            (
+                await self.db.scalars(
+                    select(BizProjectBaselineLockModel)
+                    .where(
+                        BizProjectBaselineLockModel.tenant_id == tenant_id,
+                        BizProjectBaselineLockModel.project_id == project_id,
+                        BizProjectBaselineLockModel.is_deleted.is_(False),
+                    )
+                    .order_by(BizProjectBaselineLockModel.lock_version.desc())
+                )
+            ).all()
+        )
+        version_map = await self._load_version_map({row.baseline_version_id for row in locks})
+        details = [self._to_detail(row, version_map) for row in locks]
+        active = next((item for item in details if item.status == 0), None)
+        existing_node_count = await self._count_existing_nodes(tenant_id, project_id)
+        return ProjectBaselineLockSummaryOutSchema(
+            project_id=project_id,
+            active=active,
+            history=details,
+            existing_node_count=existing_node_count,
+        )
+
+    async def diff_target_version(self, project_id: int, target_version_id: int) -> ProjectBaselineDiffOutSchema:
+        """比对项目当前锁定版本与目标已发布基线版本差异（只读辅助决策）。"""
+        tenant_id = self._require_tenant_id()
+        await self._require_project(tenant_id, project_id)
+        await self._require_read_access(project_id)
+
+        with cleared_tenant_context():
+            target_ver = await self.db.get(PlatNodeBaselineVersionModel, target_version_id)
+            if target_ver is None or target_ver.is_deleted:
+                raise CustomException(msg=f"平台基线版本不存在: {target_version_id}", code=RET.NOT_FOUND.code)
+            if target_ver.status != 1:
+                raise CustomException(
+                    msg=f"只能对比已发布基线版本（{target_ver.version_code} 未发布）", code=RET.CONFLICT.code
+                )
+            target_nodes = await BaselineService(self.db).list_nodes(target_ver.id)
+
+        active = await ProjectBaselineLockService(self.db)._get_active_lock(tenant_id, project_id)
+        current_ver: PlatNodeBaselineVersionModel | None = None
+        current_nodes = []
+        if active is not None:
+            with cleared_tenant_context():
+                current_ver = await self.db.get(PlatNodeBaselineVersionModel, active.baseline_version_id)
+                if current_ver is not None:
+                    current_nodes = await BaselineService(self.db).list_nodes(current_ver.id)
+
+        cur_by_code = {n.node_code: n for n in current_nodes}
+        tgt_by_code = {n.node_code: n for n in target_nodes}
+
+        added: list[BaselineNodeDiffItemSchema] = []
+        removed: list[BaselineNodeDiffItemSchema] = []
+        changed: list[BaselineNodeDiffItemSchema] = []
+
+        for code, node in tgt_by_code.items():
+            if code not in cur_by_code:
+                added.append(
+                    BaselineNodeDiffItemSchema(
+                        node_code=node.node_code,
+                        category_code=node.category_code,
+                        stage_code=node.stage_code,
+                        capture_mode=node.capture_mode,
+                        min_duty_role=node.min_duty_role,
+                        process_name=node.process_name,
+                    )
+                )
+                continue
+            prev = cur_by_code[code]
+            diff_fields: list[str] = []
+            for field_name in ("min_duty_role", "capture_mode", "process_name", "stage_code", "category_code"):
+                if getattr(prev, field_name) != getattr(node, field_name):
+                    diff_fields.append(field_name)
+            if diff_fields:
+                changed.append(
+                    BaselineNodeDiffItemSchema(
+                        node_code=node.node_code,
+                        category_code=node.category_code,
+                        stage_code=node.stage_code,
+                        capture_mode=node.capture_mode,
+                        min_duty_role=node.min_duty_role,
+                        process_name=node.process_name,
+                        changed_fields=diff_fields,
+                        previous_min_duty_role=prev.min_duty_role,
+                        previous_capture_mode=prev.capture_mode,
+                        previous_process_name=prev.process_name,
+                    )
+                )
+
+        for code, prev in cur_by_code.items():
+            if code not in tgt_by_code:
+                removed.append(
+                    BaselineNodeDiffItemSchema(
+                        node_code=prev.node_code,
+                        category_code=prev.category_code,
+                        stage_code=prev.stage_code,
+                        capture_mode=prev.capture_mode,
+                        min_duty_role=prev.min_duty_role,
+                        process_name=prev.process_name,
+                    )
+                )
+
+        existing_rows = list(
+            (
+                await self.db.scalars(
+                    select(BizProjectNodeModel.node_code).where(
+                        BizProjectNodeModel.tenant_id == tenant_id,
+                        BizProjectNodeModel.project_id == project_id,
+                        BizProjectNodeModel.is_deleted.is_(False),
+                    )
+                )
+            ).all()
+        )
+        affected_codes = sorted(
+            {c for c in existing_rows if c in {n.node_code for n in removed} or c in {n.node_code for n in changed}}
+        )
+
+        return ProjectBaselineDiffOutSchema(
+            project_id=project_id,
+            current_version_id=current_ver.id if current_ver else None,
+            current_version_code=current_ver.version_code if current_ver else None,
+            target_version_id=target_ver.id,
+            target_version_code=target_ver.version_code,
+            added_nodes=added,
+            removed_nodes=removed,
+            changed_nodes=changed,
+            existing_node_count=len(existing_rows),
+            affected_existing_node_codes=affected_codes,
+        )
+
+    async def relock_project(
+        self, project_id: int, data: ProjectBaselineRelockSchema
+    ) -> ProjectBaselineRelockOutSchema:
+        """为筹备中/在监项目切换锁定基线版本；严格仅作用于换锁后新选加节点，不改存量节点快照。"""
+        await require_permission(self.db, "project_manage")
+        tenant_id = self._require_tenant_id()
+        await self._require_project(tenant_id, project_id)
+
+        lock_svc = ProjectBaselineLockService(self.db)
+        old_lock = await lock_svc._get_active_lock(tenant_id, project_id)
+        previous_version_id = old_lock.baseline_version_id if old_lock is not None else None
+
+        new_lock = await lock_svc.lock(
+            tenant_id,
+            project_id,
+            data.baseline_version_id,
+            expected_lock_version=data.expected_lock_version,
+            commit=False,
+        )
+        changed = previous_version_id != new_lock.baseline_version_id
+        existing_node_count = await self._count_existing_nodes(tenant_id, project_id)
+        version_map = await self._load_version_map({new_lock.baseline_version_id})
+
+        if changed:
+            await write_identity_audit(
+                self.db,
+                event_type="project_baseline_relock",
+                source="tenant",
+                operator_user_id=self.auth.user.id,
+                tenant_id=tenant_id,
+                reason=data.reason,
+                detail={
+                    "project_id": project_id,
+                    "previous_baseline_version_id": previous_version_id,
+                    "new_baseline_version_id": new_lock.baseline_version_id,
+                    "lock_version": new_lock.lock_version,
+                    "existing_node_count": existing_node_count,
+                },
+            )
+
+        out = ProjectBaselineRelockOutSchema(
+            lock=self._to_detail(new_lock, version_map),
+            previous_baseline_version_id=previous_version_id,
+            changed=changed,
+            existing_node_count=existing_node_count,
+            note=self._RELOCK_NOTE,
+        )
+        await self.db.commit()
+        return out

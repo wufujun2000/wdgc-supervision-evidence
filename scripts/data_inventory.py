@@ -10,7 +10,7 @@
    匹配数(matched)/缺失数(missing)，不假设数据库自增 ID；
    ``sys_user_roles`` 种子的 user_id/role_id 按种子文件数组顺序解析为
    (username, role_code) 自然键后与库内行比对。
-   Alembic 口径：迁移 d4e5f6a7b8c9 / f6a7b8c9d0e1 的 sys_menu 数据与种子 JSON
+   Alembic 口径：迁移 d4e5f6a7b8c9 / f6a7b8c9d0e1 / f2a3b4c5d6e7 的 sys_menu 数据与种子 JSON
    双轨同源，期望数以 JSON 为准、不重复计数；迁移 e5f6a7b8c9d0 的存量映射
    （初始 Owner/Admin）无法与运行时行逐行区分，随所在表按 tenant_id 链路
    同口径分类，不伪造逐行精确匹配。
@@ -83,7 +83,7 @@ REPORT_VERSION = 1
 REPORT_NOTES: tuple[str, ...] = (
     "仅统计 is_deleted=0 的有效行；sys_user_roles 等无软删除列的关联表全量统计。",
     "system_seed 按版本化种子文件(sql/*.json)自然键多重集匹配；sys_menu/sys_dept 嵌套 children 已递归展开计数。",
-    "Alembic 迁移 d4e5f6a7b8c9/f6a7b8c9d0e1 的 sys_menu 数据与种子 JSON 双轨同源，期望数以 JSON 为准，不重复计数。",
+    "Alembic 迁移 d4e5f6a7b8c9/f6a7b8c9d0e1/f2a3b4c5d6e7 的 sys_menu 数据与种子 JSON 双轨同源，期望数以 JSON 为准，不重复计数。",
     "Alembic 迁移 e5f6a7b8c9d0 的存量映射(初始 Owner/Admin)无法与运行时行逐行区分，按 tenant_id 链路同口径分类。",
     "已覆盖身份闭环(a7b8c9d0e1f2)与 B1 节点库(b7c8d9e0f1a2/d0e1f2a3b4c5)新增表；plat_owner_transfer_audit/"
     "plat_identity_audit 为 append-only 审计表不纳入清理统计。",

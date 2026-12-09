@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -129,7 +130,7 @@ def seed_test_baseline_sync(
         raise SeedError("标准节点列表为空，拒绝写入")
 
     _ensure_backend_on_path()
-    from sqlalchemy import select, text
+    from sqlalchemy import func, select, text
     from sqlalchemy.orm import Session
 
     from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel, PlatStandardNodeModel
@@ -145,10 +146,24 @@ def seed_test_baseline_sync(
         existing = session.scalar(
             select(PlatNodeBaselineVersionModel).where(
                 PlatNodeBaselineVersionModel.version_code == code,
-                PlatNodeBaselineVersionModel.is_deleted.is_(False),
             )
         )
         if existing is not None:
+            if existing.is_deleted:
+                raise SeedError(
+                    f"基线版本 {code!r} 存在历史软删记录占用唯一键，请更换测试版本号或清理后再初始化"
+                )
+            role_rows = session.execute(
+                select(PlatStandardNodeModel.min_duty_role, func.count(PlatStandardNodeModel.id))
+                .where(
+                    PlatStandardNodeModel.version_id == existing.id,
+                    PlatStandardNodeModel.status == 0,
+                    PlatStandardNodeModel.is_deleted.is_(False),
+                )
+                .group_by(PlatStandardNodeModel.min_duty_role)
+            ).all()
+            dist = {(role if role is not None else "UNLABELED"): int(cnt) for role, cnt in role_rows}
+            role_summary = next(iter(dist)) if len(dist) == 1 else ("mixed" if dist else None)
             return {
                 "status": "already_exists",
                 "read_only": False,
@@ -157,7 +172,8 @@ def seed_test_baseline_sync(
                 "node_count": int(existing.node_count),
                 "v_count": int(existing.v_count),
                 "p_count": int(existing.p_count),
-                "min_duty_role": "SA",
+                "min_duty_role": role_summary,
+                "duty_role_distribution": dist,
             }
 
         v_count = sum(1 for r in rows if r.capture_mode is CaptureMode.VIDEO_PLUS_PHOTO or str(r.capture_mode) == "V")
@@ -281,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        os.environ["ENVIRONMENT"] = args.env
         settings, engine_factory = inv._load_backend()
         ensure_seed_allowed(
             args.env,

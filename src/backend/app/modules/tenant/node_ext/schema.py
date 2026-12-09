@@ -7,6 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.modules.platform.node_library.schema import StandardNodeOutSchema
 from evidence_contract import STAGE_CODES, CaptureMode, DutyRole, is_valid_ext_node_code, node_code_volume
 
+# 保留导入供基线装配/对比复用
+_ = StandardNodeOutSchema
+
 
 class TenantNodeExtCreateSchema(BaseModel):
     """租户扩展节点创建入参：编号 A-册-E序；册号/类别由服务端按编号派生，不接受入参指定。"""
@@ -81,3 +84,75 @@ class AssembledNodeLibrarySchema(BaseModel):
     baseline_version_code: str
     standard_nodes: list[StandardNodeOutSchema]
     extension_nodes: list[TenantNodeExtOutSchema]
+
+
+class BaselineLockDetailOutSchema(BaselineLockOutSchema):
+    """项目基线版本锁定详情（含版本编码与名称）。"""
+
+    baseline_version_code: str
+    baseline_version_name: str
+
+
+class ProjectBaselineLockSummaryOutSchema(BaseModel):
+    """项目基线锁定状态与换锁历史摘要。"""
+
+    project_id: int
+    active: BaselineLockDetailOutSchema | None = None
+    history: list[BaselineLockDetailOutSchema] = Field(default_factory=list)
+    existing_node_count: int = 0
+
+
+class ProjectBaselineRelockSchema(BaseModel):
+    """在监/筹备中项目切换锁定平台标准节点基线版本入参（DEC-005 §五）。"""
+
+    baseline_version_id: int = Field(..., ge=1, description="目标已发布平台基线版本ID")
+    expected_lock_version: int | None = Field(None, ge=0, description="当前乐观锁版本号（可选）")
+    reason: str = Field(..., min_length=2, max_length=200, description="换锁原因（必填，写入审计）")
+
+    @field_validator("reason")
+    @classmethod
+    def _v_reason(cls, value: str) -> str:
+        stripped = value.strip()
+        if len(stripped) < 2:
+            raise ValueError("换锁原因至少需 2 个有效字符")
+        return stripped
+
+
+class ProjectBaselineRelockOutSchema(BaseModel):
+    """项目基线换锁结果（仅作用于换锁后新选加节点，不改写既有项目节点快照）。"""
+
+    lock: BaselineLockDetailOutSchema
+    previous_baseline_version_id: int | None = None
+    changed: bool
+    existing_node_count: int
+    note: str
+
+
+class BaselineNodeDiffItemSchema(BaseModel):
+    """基线版本差异节点条目。"""
+
+    node_code: str
+    category_code: str
+    stage_code: str
+    capture_mode: str
+    min_duty_role: str | None = None
+    process_name: str
+    changed_fields: list[str] = Field(default_factory=list)
+    previous_min_duty_role: str | None = None
+    previous_capture_mode: str | None = None
+    previous_process_name: str | None = None
+
+
+class ProjectBaselineDiffOutSchema(BaseModel):
+    """项目当前锁定版本与目标已发布版本差异比对结果。"""
+
+    project_id: int
+    current_version_id: int | None = None
+    current_version_code: str | None = None
+    target_version_id: int
+    target_version_code: str
+    added_nodes: list[BaselineNodeDiffItemSchema] = Field(default_factory=list)
+    removed_nodes: list[BaselineNodeDiffItemSchema] = Field(default_factory=list)
+    changed_nodes: list[BaselineNodeDiffItemSchema] = Field(default_factory=list)
+    existing_node_count: int = 0
+    affected_existing_node_codes: list[str] = Field(default_factory=list)

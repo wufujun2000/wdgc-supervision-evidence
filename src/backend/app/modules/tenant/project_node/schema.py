@@ -50,12 +50,14 @@ class ProjectNodeSubmitSchema(BaseModel):
     has_defect: bool = Field(False, description="是否发现风险隐患（False:正常闭合 True:进入待整改复查）")
     rectify_deadline: datetime | None = Field(None, description="整改期限（报隐患时选填）")
     submit_note: str | None = Field(None, max_length=1000, description="采集/隐患说明")
+    expected_lock_version: int | None = Field(None, ge=0, description="可选乐观锁版本号")
 
 
 class ProjectNodeRectifyCloseSchema(BaseModel):
     """整改复查销项闭合（pending_rectify → closed_rectified）。"""
 
     rectify_note: str | None = Field(None, max_length=1000, description="整改闭合说明")
+    expected_lock_version: int | None = Field(None, ge=0, description="可选乐观锁版本号")
 
 
 class ProjectNodeOutSchema(BaseModel):

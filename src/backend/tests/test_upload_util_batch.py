@@ -32,16 +32,20 @@ def test_detect_file_types() -> None:
     assert UploadUtil.detect_file_type(b"PK\x03\x04[Content_Types].xml") == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert UploadUtil.detect_file_type(b"PK\x03\x04") == "application/zip"
     assert UploadUtil.detect_file_type(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") == "application/msword"
+    assert UploadUtil.detect_file_type(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00") == "video/mp4"
     assert UploadUtil.detect_file_type(b"unknown") is None
 
 
 def test_validate_extension_and_content() -> None:
     assert UploadUtil.validate_file_extension(".jpg") is True
+    assert UploadUtil.validate_file_extension(".mp4") is True
+    assert UploadUtil.validate_file_extension(".pdf") is True
     with pytest.raises(CustomException, match="不允许上传"):
         UploadUtil.validate_file_extension(".exe")
     with pytest.raises(CustomException, match="不支持"):
         UploadUtil.validate_file_extension(".unknown")
     assert UploadUtil.validate_file_content_type(b"plain", ".txt") is True
+    assert UploadUtil.validate_file_content_type(b"\x00\x00\x00\x18ftypisom", ".mp4") is True
 
 
 def test_size_and_safe_name_and_checks() -> None:
@@ -62,7 +66,8 @@ def test_target_path_and_delete(tmp_path: Path) -> None:
     assert UploadUtil._sanitize_target_path("/a//./b.txt") == "a/b.txt"
     with pytest.raises(CustomException, match="非法"):
         UploadUtil._sanitize_target_path("../x")
-    f = tmp_path / "x"; f.write_text("x")
+    f = tmp_path / "x"
+    f.write_text("x")
     assert UploadUtil.delete_file(f) is True
     assert UploadUtil.delete_file(f) is True
     assert UploadUtil.check_file_exists(str(f)) is False

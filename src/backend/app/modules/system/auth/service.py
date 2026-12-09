@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.common import error_codes
 from app.common.enums import RET, EnvironmentEnum, RedisInitKeyConfig
 from app.config.setting import settings
 from app.core.base_schema import AuthSchema, JWTOutSchema, JWTPayloadSchema
@@ -723,7 +724,16 @@ class LoginService:
         if not user:
             raise CustomException(msg="刷新token失败，用户不存在")
         if user.status == 1:
-            raise CustomException(msg="用户已被停用")
+            await crud.delete(
+                session_key,
+                refresh_key,
+                f"{RedisInitKeyConfig.ACCESS_TOKEN.key}:{session_id}",
+            )
+            raise CustomException(
+                msg="用户已被停用",
+                code=RET.UNAUTHORIZED.code,
+                error_code=error_codes.USER_DISABLED,
+            )
 
         # 按会话签发时固化的端配置续期（评审 T-04）；存量会话无固化值时回退全局配置
         session_data = json.loads(session_info)
