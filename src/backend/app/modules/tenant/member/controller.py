@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Path, Query, status
 from fastapi.responses import JSONResponse
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +13,13 @@ from app.core.dependencies import db_getter, get_current_user, redis_getter
 from app.core.router_class import OperationLogRoute
 from app.modules.platform.member.schema import MemberOutSchema, OwnerAuditOutSchema, OwnerTransferOutSchema, OwnerTransferSchema
 
-from .schema import AdminGrantSchema, AdminPermissionUpdateSchema, MemberCreateSchema, MemberReinstateSchema
+from .schema import (
+    AdminGrantSchema,
+    AdminPermissionUpdateSchema,
+    MemberCreateSchema,
+    MemberReinstateSchema,
+    TenantIdentityAuditOutSchema,
+)
 from .service import TenantMemberService
 
 TenantMemberRouter = APIRouter(route_class=OperationLogRoute, tags=["租户-成员与所有权"])
@@ -118,3 +124,14 @@ async def list_owner_audit_controller(
 ) -> JSONResponse:
     result = await TenantMemberService(auth, db).list_owner_audit()
     return SuccessResponse(data=[OwnerAuditOutSchema.model_validate(row) for row in result], msg="查询所有权审计成功")
+
+
+@TenantMemberRouter.get("/audit-logs", summary="查询本企业审计日志", response_model=ResponseSchema[list[TenantIdentityAuditOutSchema]])
+async def list_tenant_audit_logs_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    event_type: Annotated[str | None, Query(description="事件类型过滤")] = None,
+    limit: Annotated[int, Query(description="返回条数上限", ge=1, le=200)] = 100,
+) -> JSONResponse:
+    result = await TenantMemberService(auth, db).list_tenant_audit(event_type=event_type, limit=limit)
+    return SuccessResponse(data=result, msg="查询企业审计日志成功")

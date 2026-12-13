@@ -24,6 +24,7 @@ from app.core.tenant_permission import (
 )
 from app.modules.platform.enterprise.crud import EnterpriseCRUD
 from app.modules.platform.member.crud import AuditCRUD, MemberCRUD, MemberIsolatedCRUD
+from app.modules.platform.member.model import PlatIdentityAuditModel
 from app.modules.platform.member.schema import MemberOutSchema, OwnerTransferOutSchema
 from app.modules.platform.member.service import (
     SINGLE_ACTIVE_CONFLICT_MSG,
@@ -42,7 +43,7 @@ from app.modules.platform.member.service import (
 from app.modules.system.user.model import UserModel
 from app.modules.tenant.member.model import BizTenantAdminModel, BizTenantAdminPermissionModel, BizTenantMemberModel
 
-from .schema import AdminGrantSchema, AdminPermissionUpdateSchema, MemberCreateSchema
+from .schema import AdminGrantSchema, AdminPermissionUpdateSchema, MemberCreateSchema, TenantIdentityAuditOutSchema
 
 
 class TenantMemberService:
@@ -453,5 +454,22 @@ class TenantMemberService:
             raise
 
     async def list_owner_audit(self):
-        await require_owner(self.db)
+        await require_permission(self.db, "tenant_audit_view")
         return await AuditCRUD(self.auth, self.db).get_list(search={"tenant_id": self._tenant_id()}, order_by=[{"id": "desc"}])
+
+    async def list_tenant_audit(
+        self, *, event_type: str | None = None, limit: int = 100
+    ) -> list[TenantIdentityAuditOutSchema]:
+        """查询本企业租户域身份/业务审计日志（严守租户隔离，不含平台跨租户与纯平台事件）。"""
+        await require_permission(self.db, "tenant_audit_view")
+        tenant_id = self._tenant_id()
+        stmt = select(PlatIdentityAuditModel).where(
+            PlatIdentityAuditModel.tenant_id == tenant_id,
+            PlatIdentityAuditModel.source == "tenant",
+            PlatIdentityAuditModel.is_deleted.is_(False),
+        )
+        if event_type and event_type.strip():
+            stmt = stmt.where(PlatIdentityAuditModel.event_type == event_type.strip())
+        stmt = stmt.order_by(PlatIdentityAuditModel.id.desc()).limit(limit)
+        rows = list((await self.db.scalars(stmt)).all())
+        return [TenantIdentityAuditOutSchema.model_validate(row) for row in rows]

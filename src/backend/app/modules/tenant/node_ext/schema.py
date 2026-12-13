@@ -44,6 +44,18 @@ class TenantNodeExtCreateSchema(BaseModel):
         return node_code_volume(self.node_code)
 
 
+class TenantNodeExtApiCreateSchema(TenantNodeExtCreateSchema):
+    """租户扩展节点 REST 创建入参（须显式绑定对照的已发布平台基线版本ID）。"""
+
+    base_version_id: int = Field(..., ge=1, description="对照的已发布平台基线版本ID")
+
+
+class TenantNodeExtDutyRoleUpdateSchema(BaseModel):
+    """租户扩展节点最低履职角色手标更新入参。"""
+
+    min_duty_role: DutyRole | None = Field(default=None, description="最低履职角色 SA/SP/SZ，传 null 清空")
+
+
 class TenantNodeExtOutSchema(BaseModel):
     """租户扩展节点出参。"""
 

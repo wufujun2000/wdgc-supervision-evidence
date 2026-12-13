@@ -25,11 +25,24 @@ class BizProjectModel(TenantModelMixin, UserMixin):
 
     project_code: Mapped[str] = mapped_column(String(32), index=True, nullable=False, comment="项目编码")
     name: Mapped[str] = mapped_column(String(128), nullable=False, comment="项目名称")
+    short_name: Mapped[str | None] = mapped_column(String(32), default=None, nullable=True, comment="项目简称")
     status: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False, comment="项目状态(0:在监 1:已停工 2:筹备中 3:已竣工[不可逆])"
     )
     project_record_no: Mapped[str | None] = mapped_column(
         String(64), default=None, nullable=True, comment="施工/工程备案号"
+    )
+    region_province: Mapped[str | None] = mapped_column(String(32), default=None, nullable=True, comment="工程所在省")
+    region_city: Mapped[str | None] = mapped_column(String(32), default=None, nullable=True, comment="工程所在市")
+    region_district: Mapped[str | None] = mapped_column(String(32), default=None, nullable=True, comment="工程所在区县")
+    address: Mapped[str | None] = mapped_column(String(128), default=None, nullable=True, comment="工程详细地址")
+    owner_org_name: Mapped[str | None] = mapped_column(String(64), default=None, nullable=True, comment="建设单位名称")
+    general_contractor_name: Mapped[str | None] = mapped_column(
+        String(64), default=None, nullable=True, comment="施工总包单位名称"
+    )
+    planned_start_date: Mapped[date | None] = mapped_column(Date, default=None, nullable=True, comment="计划开工日期")
+    planned_completion_date: Mapped[date | None] = mapped_column(
+        Date, default=None, nullable=True, comment="计划竣工日期"
     )
     actual_start_date: Mapped[date | None] = mapped_column(Date, default=None, nullable=True, comment="实际开工日期")
     actual_completion_date: Mapped[date | None] = mapped_column(

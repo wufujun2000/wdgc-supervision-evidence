@@ -95,6 +95,7 @@ class SessionInfoSchema(BaseModel):
     browser: str | None = Field(default=None, description="浏览器")
     login_time: DateTimeStr | None = Field(default=None, description="登录时间")
     login_type: str | None = Field(default=None, description="登录类型")
+    channel: str | None = Field(default=None, description="采集渠道声明(pc/mp)")
     tenant_id: int | None = Field(default=None, description="所属租户ID（经 biz_tenant_user 绑定解析；平台域用户为 None，向后兼容存量会话）")
     is_impersonated: bool = Field(default=False, description="是否代管穿透态（平台二期 P-PC-03 预留）")
     impersonator_id: int | None = Field(default=None, description="代管操作人用户ID（平台二期 P-PC-03 预留）")
@@ -109,6 +110,7 @@ class JWTPayloadSchema(BaseModel):
     is_refresh: bool = Field(default=False, description="是否刷新token")
     exp: datetime | int = Field(..., description="过期时间")
     jti: str = Field(default_factory=lambda: uuid.uuid4().hex, description="令牌唯一标识（防同秒刷新与旧令牌比特碰撞）")
+    channel: str | None = Field(default=None, description="采集渠道声明(pc/mp)")
 
     @model_validator(mode="after")
     def validate_fields(self):
@@ -219,3 +221,4 @@ class AuthSchema(BaseModel):
     permissions: list[str] = Field(default_factory=list, description="用户权限标识列表")
     menu_ids: list[int] = Field(default_factory=list, description="角色授权的菜单ID列表")
     session_id: str | None = Field(default=None, description="当前会话ID", exclude=True)
+    channel: str = Field(default="pc", description="当前会话渠道声明(pc/mp)")

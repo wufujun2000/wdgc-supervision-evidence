@@ -480,7 +480,13 @@ class LoginService:
         return refreshed
 
     @staticmethod
-    def build_login_out(token: JWTOutSchema, user: UserModel, *, with_mobile: bool = False) -> LoginOutSchema:
+    def build_login_out(
+        token: JWTOutSchema,
+        user: UserModel,
+        *,
+        with_mobile: bool = False,
+        channel: str | None = None,
+    ) -> LoginOutSchema:
         """组装登录响应：令牌 + 用户基础信息（手机号登录场景额外携带 mobile）。"""
         user_info: dict[str, Any] = {
             "id": user.id,
@@ -492,6 +498,8 @@ class LoginService:
         }
         if with_mobile:
             user_info["mobile"] = user.mobile
+        if channel is not None:
+            user_info["channel"] = channel
         return LoginOutSchema(
             access_token=token.access_token,
             refresh_token=token.refresh_token,
@@ -560,6 +568,9 @@ class LoginService:
         login_type: str,
         login_location: str | None = None,
         db: AsyncSession | None = None,
+        *,
+        forced_token_client: str | None = None,
+        channel: str | None = None,
     ) -> JWTOutSchema:
         """创建访问令牌和刷新令牌。
 
@@ -578,7 +589,8 @@ class LoginService:
 
         # 按端 Token 配置（评审 T-04）：签发时固化端与 TTL 到会话快照，
         # 滑动续期/绝对上限按会话内固化值执行（dependencies._authenticate）
-        client = resolve_token_client(login_type)
+        client = forced_token_client or resolve_token_client(login_type)
+        effective_channel = channel or ("mp" if client == "mp" else "pc")
         access_ttl, refresh_ttl, max_lifetime = token_profile(client)
         access_expires = timedelta(seconds=access_ttl)
         refresh_expires = timedelta(seconds=refresh_ttl)
@@ -634,6 +646,7 @@ class LoginService:
         # 会话创建时间（UTC）：滑动续期的绝对存活上限判据，见 dependencies._authenticate
         session_dict["created_at"] = datetime.now(UTC).isoformat()
         session_dict["client"] = client
+        session_dict["channel"] = effective_channel
         session_dict["access_ttl"] = access_ttl
         session_dict["refresh_ttl"] = refresh_ttl
         session_dict["max_lifetime"] = max_lifetime
@@ -651,6 +664,7 @@ class LoginService:
                 sub=session_id,
                 is_refresh=False,
                 exp=now + access_expires,
+                channel=effective_channel,
             ),
         )
         refresh_token = create_access_token(
@@ -658,6 +672,7 @@ class LoginService:
                 sub=session_id,
                 is_refresh=True,
                 exp=now + refresh_expires,
+                channel=effective_channel,
             ),
         )
 
@@ -777,11 +792,13 @@ class LoginService:
                 expire=refresh_ttl,
             )
 
+        channel = str(session_data.get("channel") or ("mp" if session_data.get("client") == "mp" else "pc"))
         access_token = create_access_token(
             payload=JWTPayloadSchema(
                 sub=session_id,
                 is_refresh=False,
                 exp=now + access_expires,
+                channel=channel,
             ),
         )
 
@@ -790,6 +807,7 @@ class LoginService:
                 sub=session_id,
                 is_refresh=True,
                 exp=now + refresh_expires,
+                channel=channel,
             ),
         )
 

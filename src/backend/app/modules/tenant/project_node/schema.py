@@ -1,10 +1,14 @@
 """项目实际节点台账与总监审查批注 Schema（DEC-005）。"""
 
-from datetime import datetime
+import re
+from datetime import UTC, date, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_CN_TZ = timezone(timedelta(hours=8))
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class ProjectNodeStatus(StrEnum):
@@ -48,15 +52,42 @@ class ProjectNodeSubmitSchema(BaseModel):
     """节点履职提交闭环（无审批流：无隐患直达 closed_normal，报隐患入 pending_rectify）。"""
 
     has_defect: bool = Field(False, description="是否发现风险隐患（False:正常闭合 True:进入待整改复查）")
-    rectify_deadline: datetime | None = Field(None, description="整改期限（报隐患时选填）")
-    submit_note: str | None = Field(None, max_length=1000, description="采集/隐患说明")
+    rectify_deadline: datetime | None = Field(None, description="整改期限（报隐患时选填，纯日期自动归一化至东八区 23:59:59+08:00）")
+    submit_note: str | None = Field(None, max_length=500, description="采集/隐患说明（最多 500 字）")
     expected_lock_version: int | None = Field(None, ge=0, description="可选乐观锁版本号")
+
+    @field_validator("rectify_deadline", mode="before")
+    @classmethod
+    def normalize_rectify_deadline(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return None
+            if _DATE_ONLY_RE.fullmatch(raw):
+                d = date.fromisoformat(raw)
+                return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=_CN_TZ).astimezone(UTC)
+            try:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                return value
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_CN_TZ)
+            return dt.astimezone(UTC)
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                return value.replace(tzinfo=_CN_TZ).astimezone(UTC)
+            return value.astimezone(UTC)
+        if isinstance(value, date):
+            return datetime(value.year, value.month, value.day, 23, 59, 59, tzinfo=_CN_TZ).astimezone(UTC)
+        return value
 
 
 class ProjectNodeRectifyCloseSchema(BaseModel):
     """整改复查销项闭合（pending_rectify → closed_rectified）。"""
 
-    rectify_note: str | None = Field(None, max_length=1000, description="整改闭合说明")
+    rectify_note: str | None = Field(None, max_length=500, description="整改闭合说明（最多 500 字，独立存储不覆写 submit_note）")
     expected_lock_version: int | None = Field(None, ge=0, description="可选乐观锁版本号")
 
 
@@ -93,14 +124,32 @@ class ProjectNodeOutSchema(BaseModel):
     rectify_note: str | None
     description: str | None
     lock_version: int
+    created_id: int | None = None
     created_time: datetime
     updated_time: datetime
+
+
+class ProjectNodeVoidSchema(BaseModel):
+    """空白待留证节点作废/移除入参（BR-34：仅零证据 pending 节点允许作废）。"""
+
+    reason: str | None = Field(None, max_length=200, description="作废原因（选填，写入审计）")
+    expected_lock_version: int | None = Field(None, ge=0, description="可选乐观锁版本号")
+
+
+class ProjectNodeVoidOutSchema(BaseModel):
+    """空白待留证节点作废结果。"""
+
+    id: int
+    project_id: int
+    node_code: str
+    site_part: str
+    voided: bool = True
 
 
 class ProjectNodeReviewCreateSchema(BaseModel):
     """总监审查批注新增入参（只追加、不改节点状态，停工/竣工项目仍允许）。"""
 
-    content: str = Field(..., min_length=1, max_length=2000, description="审查批注正文")
+    content: str = Field(..., min_length=1, max_length=500, description="审查批注正文（最多 500 字）")
 
     @field_validator("content")
     @classmethod

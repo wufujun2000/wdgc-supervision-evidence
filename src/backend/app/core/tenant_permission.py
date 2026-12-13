@@ -30,14 +30,22 @@ TENANT_ROLE_ADMIN = "TENANT_ADMIN"
 PROJECT_ROLES = ("SZ", "SP", "SA")
 
 # ── 权限目录 ──
-# 可委托权限：可按规则授予企业管理员（0~全部）
+# 可委托权限：可按规则授予企业管理员（0~全部，第一段 5 项＋第二段 2 项）
 DELEGABLE_PERMISSIONS: frozenset[str] = frozenset(
-    {"tenant_member_manage", "tenant_admin_manage", "project_manage", "project_member_assign"}
+    {
+        "tenant_member_manage",
+        "tenant_admin_manage",
+        "project_manage",
+        "project_member_assign",
+        "tenant_audit_view",
+        "tenant_node_ext_manage",
+        "tenant_evidence_export",
+    }
 )
 # 所有权专属权限：不可委托，任何授权不得包含
 OWNER_ONLY_PERMISSIONS: frozenset[str] = frozenset({"tenant_owner_transfer"})
 # 平台侧所有权移交专门权限标识（默认仅 SUPERADMIN；预留平台角色授予，不建菜单）
-PLATFORM_OWNER_TRANSFER_PERMISSION = "platform:owner:transfer"
+PLATFORM_OWNER_TRANSFER_PERMISSION = "module_platform:enterprise:transfer"
 
 # 危大类别编码范围（与 DEC-004 / evidence_contract.CATEGORY_CODES 同源：仅 01~11，不设第 12 类）
 HAZARD_CODES: frozenset[str] = frozenset(str(code) for code in CATEGORY_CODES)

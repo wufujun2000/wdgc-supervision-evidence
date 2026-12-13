@@ -1,12 +1,17 @@
 from collections.abc import Sequence
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common import error_codes
+from app.common.enums import RET
 from app.core.base_schema import AuthSchema, BatchSetAvailable, PageResultSchema
 from app.core.exceptions import CustomException
 from app.modules.system.dept.crud import DeptCRUD
 from app.modules.system.menu.crud import MenuCRUD
+from app.modules.system.user.model import UserRolesModel
+from app.modules.tenant.member.model import BizTenantMemberModel
 from app.utils.common_util import search_to_dict
 from app.utils.excel_util import ExcelUtil
 
@@ -125,6 +130,8 @@ class RoleService:
         - RoleOutSchema: 更新后的角色响应模型
         """
         _ = await RoleCRUD(self.auth, self.db).get_or_404(id=id, msg="更新失败，该数据不存在")
+        if data.code in {"SUPER_ADMIN", "SUPERADMIN", "ADMIN", "SYSADMIN"}:
+            await self._ensure_no_active_tenant_holder([id], action="变更为平台高权角色")
         exist_role = await RoleCRUD(self.auth, self.db).get(name=data.name)
         if exist_role and exist_role.id != id:
             raise CustomException(msg="更新失败，名称已存在")
@@ -174,13 +181,41 @@ class RoleService:
             raise CustomException(msg=f"角色不存在: {missing}")
         return roles
 
+    async def _ensure_no_active_tenant_holder(self, role_ids: list[int], *, action: str) -> None:
+        """P1-02 反向域隔离：已被在任租户成员持有的角色严禁追加平台域菜单或切为平台角色码。"""
+        if not role_ids:
+            return
+        holder = (
+            await self.db.execute(
+                select(BizTenantMemberModel.id)
+                .join(UserRolesModel, UserRolesModel.user_id == BizTenantMemberModel.user_id)
+                .where(
+                    UserRolesModel.role_id.in_(role_ids),
+                    BizTenantMemberModel.status == 0,
+                    BizTenantMemberModel.is_deleted.is_(False),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if holder is not None:
+            raise CustomException(
+                msg=f"目标角色已被在职租户成员持有，禁止{action}（平台域与租户域严格隔离）",
+                code=RET.FORBIDDEN.code,
+                error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+            )
+
     async def _set_role_menus(self, role_ids: list[int], menu_ids: list[int]) -> None:
-        """替换角色菜单关联：service 校验存在性，CRUD 只负责持久化。"""
+        """替换角色菜单关联：service 校验存在性及反向域隔离，CRUD 只负责持久化。"""
         roles = await self._load_roles(role_ids, preload=["menus"])
         menus = [] if not menu_ids else await MenuCRUD(self.auth, self.db).get_list(search={"id": ("in", menu_ids)})
         if menu_ids and len(menus) != len(set(menu_ids)):
             missing = sorted(set(menu_ids) - {m.id for m in menus})
             raise CustomException(msg=f"菜单不存在: {missing}")
+        if any(
+            isinstance(getattr(menu, "permission", None), str) and menu.permission.startswith("module_platform:")
+            for menu in menus
+        ):
+            await self._ensure_no_active_tenant_holder(role_ids, action="追加平台域菜单权限")
         await RoleCRUD(self.auth, self.db).set_role_menus_crud(role_objs=roles, menu_objs=menus)
 
     async def _set_role_depts(self, role_ids: list[int], dept_ids: list[int]) -> None:

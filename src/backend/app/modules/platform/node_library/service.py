@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.enums import RET
 from app.core.exceptions import CustomException
+from app.modules.platform.member.service import write_identity_audit
 from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel, PlatStandardNodeModel
 from app.modules.platform.node_library.schema import (
     BaselineVersionCloneSchema,
@@ -233,6 +234,42 @@ class BaselineService:
         version.p_count = total - v_count
         version.published_time = datetime.now(UTC)
         await self.db.flush()
+        stats_map = await self._fetch_version_stats([version.id])
+        out = self._build_version_out(version, stats_map.get(version.id, (0, 0, 0)))
+        await self.db.commit()
+        return out
+
+    async def archive_version(
+        self, version_id: int, *, operator_user_id: int | None = None
+    ) -> BaselineVersionOutSchema:
+        """归档已发布基线版本（E-08/T-0017-B2-05）：禁止新项目锁入及 relock 选入，不影响存量项目读取溯源。"""
+        conditions = (
+            PlatNodeBaselineVersionModel.id == version_id,
+            PlatNodeBaselineVersionModel.is_deleted.is_(False),
+        )
+        if self.db.get_bind().dialect.name != "sqlite":
+            version = await self.db.scalar(select(PlatNodeBaselineVersionModel).where(*conditions).with_for_update())
+        else:
+            await self.db.execute(
+                update(PlatNodeBaselineVersionModel).where(*conditions).values(status=PlatNodeBaselineVersionModel.status)
+            )
+            version = await self.db.scalar(select(PlatNodeBaselineVersionModel).where(*conditions))
+        if version is None or version.is_deleted:
+            raise CustomException(msg=f"基线版本不存在: {version_id}", code=RET.NOT_FOUND.code)
+        if version.status == 0:
+            raise CustomException(msg="仅已发布基线版本支持归档，草稿版本不可归档", code=RET.CONFLICT.code)
+        if version.status == 2:
+            raise CustomException(msg=f"基线版本 {version.version_code} 已归档，请勿重复归档", code=RET.CONFLICT.code)
+
+        version.status = 2
+        await self.db.flush()
+        await write_identity_audit(
+            self.db,
+            event_type="baseline_version_archive",
+            source="platform",
+            operator_user_id=operator_user_id,
+            detail={"version_id": version.id, "version_code": version.version_code},
+        )
         stats_map = await self._fetch_version_stats([version.id])
         out = self._build_version_out(version, stats_map.get(version.id, (0, 0, 0)))
         await self.db.commit()

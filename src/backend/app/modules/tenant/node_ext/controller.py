@@ -2,10 +2,11 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.enums import RET
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
 from app.core.dependencies import db_getter, get_current_user
@@ -17,8 +18,11 @@ from .schema import (
     ProjectBaselineLockSummaryOutSchema,
     ProjectBaselineRelockOutSchema,
     ProjectBaselineRelockSchema,
+    TenantNodeExtApiCreateSchema,
+    TenantNodeExtDutyRoleUpdateSchema,
+    TenantNodeExtOutSchema,
 )
-from .service import TenantProjectBaselineService
+from .service import TenantNodeExtApiService, TenantProjectBaselineService
 
 TenantBaselineRouter = APIRouter(route_class=OperationLogRoute, tags=["租户-项目基线锁定"])
 
@@ -79,3 +83,43 @@ async def relock_project_baseline_controller(
 ) -> JSONResponse:
     result = await TenantProjectBaselineService(auth, db).relock_project(project_id, data)
     return SuccessResponse(data=result, msg="切换项目锁定基线版本成功")
+
+
+@TenantBaselineRouter.get(
+    "/node-ext",
+    summary="查询本企业扩展节点列表（A-册-E序）",
+    response_model=ResponseSchema[list[TenantNodeExtOutSchema]],
+)
+async def list_tenant_node_ext_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    include_disabled: Annotated[bool, Query(description="是否包含已停用扩展节点")] = False,
+) -> JSONResponse:
+    result = await TenantNodeExtApiService(auth, db).list_extensions(include_disabled=include_disabled)
+    return SuccessResponse(data=result, msg="查询租户扩展节点成功")
+
+
+@TenantBaselineRouter.post("/node-ext", status_code=status.HTTP_201_CREATED, summary="创建租户扩展节点（A-册-E序）", response_model=ResponseSchema[TenantNodeExtOutSchema])
+async def create_tenant_node_ext_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    data: TenantNodeExtApiCreateSchema,
+) -> JSONResponse:
+    result = await TenantNodeExtApiService(auth, db).create_extension(data)
+    return SuccessResponse(result, "创建租户扩展节点成功", RET.OK.code, status.HTTP_201_CREATED)
+
+
+@TenantBaselineRouter.patch(
+    "/node-ext/{node_code}/duty-role",
+    summary="手标租户扩展节点最低履职角色",
+    response_model=ResponseSchema[TenantNodeExtOutSchema],
+)
+async def update_tenant_node_ext_duty_role_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    node_code: Annotated[str, Path(description="扩展节点编号 A-册-E序")],
+    data: TenantNodeExtDutyRoleUpdateSchema,
+) -> JSONResponse:
+    role_str = str(data.min_duty_role) if data.min_duty_role is not None else None
+    result = await TenantNodeExtApiService(auth, db).update_duty_role(node_code, role_str)
+    return SuccessResponse(data=result, msg="更新扩展节点最低履职角色成功")

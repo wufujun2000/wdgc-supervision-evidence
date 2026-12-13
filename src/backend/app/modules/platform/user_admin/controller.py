@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
-from app.core.dependencies import db_getter, get_current_user, redis_getter
+from app.core.dependencies import db_getter, get_current_user, redis_getter, require_platform_domain_only
 from app.core.router_class import OperationLogRoute
 
 from .schema import (
@@ -22,7 +22,12 @@ from .schema import (
 )
 from .service import PlatformUserAdminService
 
-PlatformUserAdminRouter = APIRouter(route_class=OperationLogRoute, prefix="/user-admin", tags=["平台-账号受控管理"])
+PlatformUserAdminRouter = APIRouter(
+    route_class=OperationLogRoute,
+    prefix="/user-admin",
+    tags=["平台-账号受控管理"],
+    dependencies=[Depends(require_platform_domain_only)],
+)
 
 
 @PlatformUserAdminRouter.post(

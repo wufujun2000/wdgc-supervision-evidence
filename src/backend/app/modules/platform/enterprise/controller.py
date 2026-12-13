@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema, PageResultSchema, PaginationQueryParam
-from app.core.dependencies import db_getter, get_current_user, redis_getter
+from app.core.dependencies import db_getter, get_current_user, redis_getter, require_platform_domain_only
 from app.core.router_class import OperationLogRoute
 from app.modules.platform.member.schema import (
     MemberBindSchema,
@@ -26,7 +26,12 @@ from app.modules.platform.member.service import MemberService, verify_transfer_p
 from .schema import EnterpriseCreateSchema, EnterpriseOutSchema, EnterpriseProvisionOutSchema, EnterpriseQueryParam, EnterpriseUpdateSchema
 from .service import EnterpriseService
 
-EnterpriseRouter = APIRouter(route_class=OperationLogRoute, prefix="/enterprise", tags=["平台-租户开通"])
+EnterpriseRouter = APIRouter(
+    route_class=OperationLogRoute,
+    prefix="/enterprise",
+    tags=["平台-租户开通"],
+    dependencies=[Depends(require_platform_domain_only)],
+)
 
 
 @EnterpriseRouter.post("/create", status_code=status.HTTP_201_CREATED, summary="开通租户", response_model=ResponseSchema[EnterpriseProvisionOutSchema])

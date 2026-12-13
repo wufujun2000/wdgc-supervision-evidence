@@ -29,6 +29,7 @@ from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.redis_crud import RedisCURD
 from app.core.tenant_context import cleared_tenant_context
+from app.core.tenant_permission import PLATFORM_OWNER_TRANSFER_PERMISSION
 from app.modules.platform.enterprise.crud import EnterpriseCRUD
 from app.modules.system.user.crud import UserCRUD
 from app.modules.system.user.model import UserModel
@@ -646,13 +647,13 @@ class MemberService:
 
     def _require_transfer_permission(self) -> None:
         """平台移交专门权限：默认仅 SUPERADMIN；预留 module_platform:enterprise:transfer 平台角色授予。"""
-        if self.auth.user.is_superuser or "module_platform:enterprise:transfer" in self.auth.permissions:
+        if self.auth.user.is_superuser or PLATFORM_OWNER_TRANSFER_PERMISSION in self.auth.permissions:
             return
         raise CustomException(msg="缺少平台所有权移交权限", code=RET.FORBIDDEN.code)
 
     def _require_member_read_permission(self) -> None:
         """候选成员读取：超管或具有移交专门权限的平台账号（移交弹窗需要候选列表）。"""
-        if self.auth.user.is_superuser or "module_platform:enterprise:transfer" in self.auth.permissions:
+        if self.auth.user.is_superuser or PLATFORM_OWNER_TRANSFER_PERMISSION in self.auth.permissions:
             return
         raise CustomException(msg="缺少平台成员读取权限", code=RET.FORBIDDEN.code)
 
