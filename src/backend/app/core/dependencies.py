@@ -1,7 +1,7 @@
 import json
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, Header, Request, WebSocket
 from redis.asyncio.client import Redis
@@ -372,12 +372,27 @@ async def _authenticate(
             )
         )
 
+    channel = str(user_info.get("channel") or ("mp" if user_info.get("client") == "mp" else "pc"))
     return AuthSchema(
         user=user,
         permissions=user_info.get("permissions", []),
         menu_ids=user_info.get("menu_ids", []),
         session_id=session_id,
+        channel=channel,
     )
+
+
+async def require_mp_channel(auth: Annotated[AuthSchema, Depends(get_current_user)]) -> AuthSchema:
+    """EX-11 采集渠道守卫：现场实拍证据上传仅允许小程序渠道（channel=mp），拒收 PC 渠道。"""
+    from app.common import error_codes
+
+    if auth.channel != "mp":
+        raise CustomException(
+            msg="PC 端仅支持台账查阅、批注与证据包导出，现场采集请使用微信小程序相机实拍",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.CAPTURE_CHANNEL_FORBIDDEN,
+        )
+    return auth
 
 
 class AuthPermission:
@@ -423,3 +438,37 @@ class AuthPermission:
             raise CustomException(msg="无权限操作", code=RET.NO_PERMISSION.code)
 
         return auth
+
+
+async def require_platform_domain_only(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+) -> AuthSchema:
+    """M-01/P1-02 纵深域隔离：阻止任何在职租户成员或带租户上下文请求进入平台域控制器。"""
+    from app.common import error_codes
+    from app.core.tenant_context import cleared_tenant_context
+    from app.modules.tenant.member.model import BizTenantMemberModel
+
+    if auth.user.tenant_id is not None:
+        raise CustomException(
+            msg="租户成员账号禁止访问平台域管理接口（平台域与租户域严格隔离）",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+        )
+    with cleared_tenant_context():
+        active_member_id = await db.scalar(
+            select(BizTenantMemberModel.id)
+            .where(
+                BizTenantMemberModel.user_id == auth.user.id,
+                BizTenantMemberModel.status == 0,
+                BizTenantMemberModel.is_deleted.is_(False),
+            )
+            .limit(1)
+        )
+    if active_member_id is not None:
+        raise CustomException(
+            msg="在职租户成员账号禁止访问平台域管理接口（平台域与租户域严格隔离）",
+            code=RET.FORBIDDEN.code,
+            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
+        )
+    return auth

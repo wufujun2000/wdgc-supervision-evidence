@@ -4,18 +4,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common import error_codes
 from app.common.enums import RET
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
-from app.core.dependencies import AuthPermission, db_getter, get_current_user
-from app.core.exceptions import CustomException
+from app.core.dependencies import AuthPermission, db_getter, require_platform_domain_only
 from app.core.router_class import OperationLogRoute
 from app.core.tenant_context import cleared_tenant_context
-from app.modules.tenant.member.model import BizTenantMemberModel
 
 from .schema import (
     BaselineVersionCloneSchema,
@@ -27,37 +23,6 @@ from .schema import (
     StandardNodeOutSchema,
 )
 from .service import BaselineService
-
-
-async def require_platform_domain_only(
-    auth: Annotated[AuthSchema, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(db_getter)],
-) -> AuthSchema:
-    """M-01 纵深域隔离：阻止任何租户绑定账号或带租户上下文请求进入平台标准节点库。"""
-    if auth.user.tenant_id is not None:
-        raise CustomException(
-            msg="租户成员账号禁止访问平台标准节点库（平台域与租户域严格隔离）",
-            code=RET.FORBIDDEN.code,
-            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
-        )
-    with cleared_tenant_context():
-        active_member_id = await db.scalar(
-            select(BizTenantMemberModel.id)
-            .where(
-                BizTenantMemberModel.user_id == auth.user.id,
-                BizTenantMemberModel.status == 0,
-                BizTenantMemberModel.is_deleted.is_(False),
-            )
-            .limit(1)
-        )
-    if active_member_id is not None:
-        raise CustomException(
-            msg="在职租户成员账号禁止访问平台标准节点库（平台域与租户域严格隔离）",
-            code=RET.FORBIDDEN.code,
-            error_code=error_codes.PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN,
-        )
-    return auth
-
 
 NodeLibraryRouter = APIRouter(
     route_class=OperationLogRoute,
@@ -117,6 +82,21 @@ async def publish_version_controller(
     with cleared_tenant_context():
         result = await BaselineService(db).publish_version(version_id)
         return SuccessResponse(data=result, msg="发布基线版本成功")
+
+
+@NodeLibraryRouter.post(
+    "/versions/{version_id}/archive",
+    summary="归档已发布标准节点基线版本",
+    response_model=ResponseSchema[BaselineVersionOutSchema],
+)
+async def archive_version_controller(
+    auth: Annotated[AuthSchema, Depends(AuthPermission(["module_platform:node_library:publish"]))],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    version_id: Annotated[int, Path(description="已发布基线版本ID", ge=1)],
+) -> JSONResponse:
+    with cleared_tenant_context():
+        result = await BaselineService(db).archive_version(version_id, operator_user_id=auth.user.id)
+        return SuccessResponse(data=result, msg="归档基线版本成功")
 
 
 @NodeLibraryRouter.get(

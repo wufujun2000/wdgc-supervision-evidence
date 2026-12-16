@@ -155,7 +155,7 @@ class TestC1FrozenDefaultResolution:
         _grant_legacy_dual_role_in_db(test_client, auth_headers, uid, {"module_platform:enterprise:transfer"})
 
         # 新增具备平台权限的账号禁止直绑进租户（B-04，在企业未冻结前验证专属错误码）
-        uid_new, _, _ = _mk_user(test_client, auth_headers)
+        uid_new, u_new, p_new = _mk_user(test_client, auth_headers)
         _grant_menu_permissions(test_client, auth_headers, uid_new, {"module_platform:enterprise:transfer"})
         denied_bind = test_client.post(
             f"/platform/enterprise/{ent['id']}/members", json={"user_id": uid_new, "reason": "B04拦截"}, headers=auth_headers
@@ -170,11 +170,20 @@ class TestC1FrozenDefaultResolution:
         resp = test_client.get("/system/user/current/info", headers=headers)
         assert resp.status_code == 200, resp.text
         assert all(key in _mock_redis_store for key in keys)
-        # 自查后兜底移交仍可用（冻结期间平台处置能力保留）
+        # P1-02：EnterpriseRouter 已挂载 require_platform_domain_only，存量双栖账号调平台移交统一 403 阻断
+        dual_resp = test_client.post(
+            f"/platform/enterprise/{ent['id']}/owner/transfer",
+            json={"target_member_id": target["id"], "reason": "存量双栖应拦截", "confirm": True, "password": password},
+            headers=headers,
+        )
+        assert dual_resp.status_code == 403, dual_resp.text
+        assert dual_resp.json()["error_code"] == "PLATFORM_ACCOUNT_TENANT_BIND_FORBIDDEN"
+        # 纯平台移交专员（无租户成员绑定）执行冻结企业兜底移交仍可用
+        new_headers = _login(test_client, u_new, p_new)
         resp = test_client.post(
             f"/platform/enterprise/{ent['id']}/owner/transfer",
-            json={"target_member_id": target["id"], "reason": "冻结兜底移交", "confirm": True, "password": password},
-            headers=headers,
+            json={"target_member_id": target["id"], "reason": "冻结兜底移交", "confirm": True, "password": p_new},
+            headers=new_headers,
         )
         assert resp.status_code < 300, resp.text
 

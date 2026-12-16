@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.core.base_schema import BaseSchema
 from app.modules.platform.enterprise.schema import AdminAccountSchema
 
 
@@ -38,3 +39,17 @@ class MemberReinstateSchema(BaseModel):
     """离职回原企业复职（DEC-002：重新启用原停用成员，仅恢复普通成员身份）。"""
 
     reason: str | None = Field(None, max_length=500, description="复职说明（选填，写入身份审计）")
+
+
+class TenantIdentityAuditOutSchema(BaseSchema):
+    """租户侧企业审计日志响应（严守租户隔离与只读）。"""
+
+    event_type: str = Field(description="事件类型")
+    source: str = Field(description="发起来源")
+    operator_user_id: int | None = Field(default=None, description="操作人账号ID")
+    tenant_id: int | None = Field(default=None, description="目标租户ID")
+    member_id: int | None = Field(default=None, description="目标租户成员ID")
+    user_id: int | None = Field(default=None, description="目标登录账号ID")
+    reason: str | None = Field(default=None, description="操作原因")
+    result: str = Field(description="结果(success/failed)")
+    detail: str | None = Field(default=None, description="结构化上下文JSON")

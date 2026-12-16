@@ -14,7 +14,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common import error_codes
@@ -40,6 +40,8 @@ from .schema import (
     ProjectNodeReviewOutSchema,
     ProjectNodeStatus,
     ProjectNodeSubmitSchema,
+    ProjectNodeVoidOutSchema,
+    ProjectNodeVoidSchema,
 )
 
 
@@ -277,7 +279,7 @@ class TenantProjectNodeService:
         node_status: str | None = None,
         category_code: str | None = None,
     ) -> list[ProjectNodeOutSchema]:
-        """按角色范围查看项目节点台账（SZ/管理岗看全量；SP 限负责危大类；SA 限 SA 门槛）。"""
+        """按角色范围查看项目节点台账（SZ/获权管理岗看全量；SP 限负责危大类；SA 全部待留证＋本人已提交）。"""
         tenant_id = self._require_tenant_id()
         await self._require_project(project_id)
 
@@ -291,14 +293,20 @@ class TenantProjectNodeService:
         if category_code:
             stmt = stmt.where(BizProjectNodeModel.category_code == category_code)
 
-        if not await has_any_permission(self.db, {"project_manage", "project_member_assign"}):
+        if not await has_any_permission(self.db, {"project_manage", "tenant_evidence_export"}):
             actor_role, actor_hazards = await self._get_actor_appointment(project_id)
             if actor_role == "SP":
                 if not actor_hazards:
                     return []
                 stmt = stmt.where(BizProjectNodeModel.category_code.in_(sorted(actor_hazards)))
             elif actor_role == "SA":
-                stmt = stmt.where(BizProjectNodeModel.min_duty_role == "SA")
+                stmt = stmt.where(
+                    BizProjectNodeModel.min_duty_role == "SA",
+                    or_(
+                        BizProjectNodeModel.node_status == ProjectNodeStatus.PENDING.value,
+                        BizProjectNodeModel.submitted_by_user_id == self.auth.user.id,
+                    ),
+                )
 
         stmt = stmt.order_by(BizProjectNodeModel.id)
         rows = list((await self.db.scalars(stmt)).all())
@@ -311,8 +319,13 @@ class TenantProjectNodeService:
         tenant_id = self._require_tenant_id()
         project = await self._require_project(project_id)
         if project.status != ProjectStatus.IN_SUPERVISION:
+            msg = (
+                "当前项目处于筹备中，仅可预先配置节点，请将项目切换至在监后再提交现场实拍证据"
+                if project.status == ProjectStatus.PREPARING
+                else "仅在监状态(0)项目允许提交节点履职证据"
+            )
             raise CustomException(
-                msg="仅在监状态(0)项目允许提交节点履职证据",
+                msg=msg,
                 code=RET.CONFLICT.code,
                 error_code=error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS,
             )
@@ -390,8 +403,13 @@ class TenantProjectNodeService:
         tenant_id = self._require_tenant_id()
         project = await self._require_project(project_id)
         if project.status != ProjectStatus.IN_SUPERVISION:
+            msg = (
+                "当前项目处于筹备中，仅可预先配置节点，请将项目切换至在监后再提交隐患整改销项"
+                if project.status == ProjectStatus.PREPARING
+                else "仅在监状态(0)项目允许提交整改闭合"
+            )
             raise CustomException(
-                msg="仅在监状态(0)项目允许提交整改闭合",
+                msg=msg,
                 code=RET.CONFLICT.code,
                 error_code=error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS,
             )
@@ -406,6 +424,13 @@ class TenantProjectNodeService:
             min_duty_role=node.min_duty_role,
             category_code=node.category_code,
         )
+        # E-01：SA 仅可对本人原留证节点（且仍在岗满足门槛）补拍销项，禁止跨人 SA 越权销项
+        if actor_role == "SA" and node.submitted_by_user_id != self.auth.user.id:
+            raise CustomException(
+                msg="仅原留证人、对应危大类别专业监理工程师或本项目总监可提交本次隐患整改销项",
+                code=RET.FORBIDDEN.code,
+                error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+            )
 
         expected_version = (
             data.expected_lock_version if data.expected_lock_version is not None else node.lock_version
@@ -501,13 +526,110 @@ class TenantProjectNodeService:
         await self.db.commit()
         return out
 
+    async def _has_linked_evidence(self, tenant_id: int, node: BizProjectNodeModel) -> bool:
+        """判定节点是否已关联任何提交/批注/固化证据（B3 接入证据对象表后同步挂载校验）。"""
+        if node.submitted_at is not None or node.submitted_by_user_id is not None:
+            return True
+        review_exists = await self.db.scalar(
+            select(BizProjectNodeReviewModel.id)
+            .where(
+                BizProjectNodeReviewModel.tenant_id == tenant_id,
+                BizProjectNodeReviewModel.project_node_id == node.id,
+                BizProjectNodeReviewModel.is_deleted.is_(False),
+            )
+            .limit(1)
+        )
+        return review_exists is not None
+
+    async def void_project_node(
+        self, project_id: int, node_id: int, data: ProjectNodeVoidSchema | None = None
+    ) -> ProjectNodeVoidOutSchema:
+        """作废空白待留证任务（BR-34：仅原选加人或本项目 SZ、仅限零证据 pending 节点，记审计）。"""
+        tenant_id = self._require_tenant_id()
+        project = await self._require_project(project_id)
+        if project.status in (ProjectStatus.STOPPED, ProjectStatus.COMPLETED):
+            raise CustomException(
+                msg="项目处于已停工或已竣工状态，禁止作废项目节点",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS,
+            )
+        actor_role, _ = await self._get_actor_appointment(project_id)
+        node = await self._require_node(project_id, node_id)
+        if actor_role != "SZ" and node.created_id != self.auth.user.id:
+            raise CustomException(
+                msg="仅原选加人或本项目总监(SZ)可作废空白待留证节点",
+                code=RET.FORBIDDEN.code,
+                error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+            )
+        if node.node_status != ProjectNodeStatus.PENDING.value or await self._has_linked_evidence(tenant_id, node):
+            raise CustomException(
+                msg="仅尚未上传任何证据的空白待留证节点允许作废移除",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.PROJECT_NODE_VOID_FORBIDDEN,
+            )
+
+        expected_version = (
+            data.expected_lock_version if (data and data.expected_lock_version is not None) else node.lock_version
+        )
+        now = datetime.now(UTC)
+        res = await self.db.execute(
+            update(BizProjectNodeModel)
+            .where(
+                BizProjectNodeModel.id == node.id,
+                BizProjectNodeModel.tenant_id == tenant_id,
+                BizProjectNodeModel.project_id == project_id,
+                BizProjectNodeModel.is_deleted.is_(False),
+                BizProjectNodeModel.node_status == ProjectNodeStatus.PENDING.value,
+                BizProjectNodeModel.submitted_by_user_id.is_(None),
+                BizProjectNodeModel.submitted_at.is_(None),
+                BizProjectNodeModel.lock_version == expected_version,
+            )
+            .values(
+                is_deleted=True,
+                deleted_time=now,
+                deleted_id=self.auth.user.id,
+                updated_time=now,
+                updated_id=self.auth.user.id,
+                lock_version=expected_version + 1,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if res.rowcount != 1:
+            raise CustomException(msg="节点状态已被并发请求变更，无法作废，请刷新后重试", code=RET.CONFLICT.code)
+
+        reason = data.reason.strip() if (data and data.reason and data.reason.strip()) else None
+        await write_identity_audit(
+            self.db,
+            event_type="project_node_void",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=tenant_id,
+            reason=reason,
+            detail={
+                "project_id": project_id,
+                "project_node_id": node.id,
+                "node_code": node.node_code,
+                "site_part": node.site_part,
+                "actor_role": actor_role,
+            },
+        )
+        out = ProjectNodeVoidOutSchema(
+            id=node.id,
+            project_id=project_id,
+            node_code=node.node_code,
+            site_part=node.site_part,
+            voided=True,
+        )
+        await self.db.commit()
+        return out
+
     async def list_reviews(self, project_id: int, node_id: int) -> list[ProjectNodeReviewOutSchema]:
         """查看项目节点总监审查批注。"""
         tenant_id = self._require_tenant_id()
         await self._require_project(project_id)
         node = await self._require_node(project_id, node_id)
 
-        if not await has_any_permission(self.db, {"project_manage", "project_member_assign"}):
+        if not await has_any_permission(self.db, {"project_manage", "tenant_evidence_export"}):
             actor_role, actor_hazards = await self._get_actor_appointment(project_id)
             self._enforce_duty_gate(
                 actor_role=actor_role,
@@ -515,6 +637,16 @@ class TenantProjectNodeService:
                 min_duty_role=node.min_duty_role,
                 category_code=node.category_code,
             )
+            if (
+                actor_role == "SA"
+                and node.node_status != ProjectNodeStatus.PENDING.value
+                and node.submitted_by_user_id != self.auth.user.id
+            ):
+                raise CustomException(
+                    msg="监理员仅可查看本人已留证节点的审查批注",
+                    code=RET.FORBIDDEN.code,
+                    error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+                )
 
         rows = list(
             (

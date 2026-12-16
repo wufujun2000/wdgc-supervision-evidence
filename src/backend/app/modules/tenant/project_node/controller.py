@@ -18,6 +18,8 @@ from .schema import (
     ProjectNodeReviewCreateSchema,
     ProjectNodeReviewOutSchema,
     ProjectNodeSubmitSchema,
+    ProjectNodeVoidOutSchema,
+    ProjectNodeVoidSchema,
 )
 from .service import TenantProjectNodeService
 
@@ -51,6 +53,22 @@ async def list_project_nodes_controller(
         project_id, node_status=node_status, category_code=category_code
     )
     return SuccessResponse(data=result, msg="查询项目节点成功")
+
+
+@TenantProjectNodeRouter.post(
+    "/projects/{project_id}/nodes/{node_id}/void",
+    summary="作废空白待留证节点任务",
+    response_model=ResponseSchema[ProjectNodeVoidOutSchema],
+)
+async def void_project_node_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    project_id: Annotated[int, Path(description="项目ID", ge=1)],
+    node_id: Annotated[int, Path(description="项目节点ID", ge=1)],
+    data: ProjectNodeVoidSchema | None = None,
+) -> JSONResponse:
+    result = await TenantProjectNodeService(auth, db).void_project_node(project_id, node_id, data)
+    return SuccessResponse(data=result, msg="作废空白待留证节点成功")
 
 
 @TenantProjectNodeRouter.post(

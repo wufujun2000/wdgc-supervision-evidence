@@ -219,6 +219,7 @@ class Settings(BaseSettings):
     # 接口白名单（无需认证即可访问的接口路径，支持 * 开头表示前缀匹配）
     WHITE_API_LIST_PATH: list[str] = [
         "/api/v1/system/auth/login",
+        "/api/v1/system/auth/mp-password-login",
         "/api/v1/system/auth/token/refresh",
         "/api/v1/system/auth/captcha/get",
         "/api/v1/system/auth/captcha/slider/complete",

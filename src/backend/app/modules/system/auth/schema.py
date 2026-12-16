@@ -67,6 +67,14 @@ class WxBindSchema(BaseModel):
     password: str = Field(..., min_length=1, max_length=128, description="登录密码（复核用，绝不入日志）")
 
 
+class MpPasswordLoginSchema(BaseModel):
+    """微信小程序专用账密登录请求（T-01：附 wx.login code 核验小程序环境，签发 channel=mp 且锁 7 天 PC 档位）。"""
+
+    code: str = Field(..., min_length=1, description="wx.login 返回的临时登录凭证 code")
+    username: str = Field(..., min_length=1, max_length=64, description="登录账号或 11 位手机号")
+    password: str = Field(..., min_length=1, max_length=128, description="登录密码（绝不入日志）")
+
+
 class WxQrCodeSchema(BaseModel):
     """小程序码生成请求"""
 

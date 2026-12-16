@@ -68,8 +68,17 @@ class TenantProjectService:
             data={
                 "project_code": project_code,
                 "name": data.name,
+                "short_name": data.short_name,
                 "status": int(data.status),
                 "project_record_no": data.project_record_no,
+                "region_province": data.region_province,
+                "region_city": data.region_city,
+                "region_district": data.region_district,
+                "address": data.address,
+                "owner_org_name": data.owner_org_name,
+                "general_contractor_name": data.general_contractor_name,
+                "planned_start_date": data.planned_start_date,
+                "planned_completion_date": data.planned_completion_date,
                 "actual_start_date": data.actual_start_date,
                 "description": data.description,
             }
@@ -124,7 +133,10 @@ class TenantProjectService:
         project = await ProjectCRUD(self.auth, self.db).get(id=project_id)
         if not project:
             raise CustomException(msg="无权访问该项目", code=RET.FORBIDDEN.code)
-        if not await has_any_permission(self.db, {"project_manage", "project_member_assign"}):
+        if not await has_any_permission(
+            self.db,
+            {"project_manage", "project_member_assign", "tenant_node_ext_manage", "tenant_evidence_export"},
+        ):
             await require_project_role(self.db, project_id)
         return ProjectOutSchema.model_validate(project)
 
@@ -140,7 +152,35 @@ class TenantProjectService:
             )
         project = await ProjectCRUD(self.auth, self.db).get_or_404(id=project_id, msg="项目不存在")
         payload = data.model_dump(exclude_unset=True)
-        for field in ("name", "project_record_no", "actual_start_date", "description"):
+        effective_planned_start = (
+            payload["planned_start_date"] if "planned_start_date" in payload else project.planned_start_date
+        )
+        effective_planned_completion = (
+            payload["planned_completion_date"]
+            if "planned_completion_date" in payload
+            else project.planned_completion_date
+        )
+        if (
+            effective_planned_start is not None
+            and effective_planned_completion is not None
+            and effective_planned_completion < effective_planned_start
+        ):
+            raise CustomException(msg="计划竣工日期不能早于计划开工日期", code=RET.ERROR.code)
+        for field in (
+            "name",
+            "short_name",
+            "project_record_no",
+            "region_province",
+            "region_city",
+            "region_district",
+            "address",
+            "owner_org_name",
+            "general_contractor_name",
+            "planned_start_date",
+            "planned_completion_date",
+            "actual_start_date",
+            "description",
+        ):
             if field in payload:
                 setattr(project, field, payload[field])
         await self.db.flush()
@@ -196,8 +236,11 @@ class TenantProjectService:
         return out
 
     async def list_projects(self) -> list[ProjectOutSchema]:
-        """B-01：Owner 及获 project_manage / project_member_assign 管理员看本企全量项目；普通成员仅看本人当前有在任任命的项目。"""
-        if await has_any_permission(self.db, {"project_manage", "project_member_assign"}):
+        """B-01/T-06：Owner 及获项目/任命/扩展/出证管理权限管理员看本企全量项目；普通成员仅看本人当前有在任任命的项目。"""
+        if await has_any_permission(
+            self.db,
+            {"project_manage", "project_member_assign", "tenant_node_ext_manage", "tenant_evidence_export"},
+        ):
             projects = await ProjectCRUD(self.auth, self.db).get_list()
             return [ProjectOutSchema.model_validate(project) for project in projects]
         context = TenantRequestContext.get()

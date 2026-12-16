@@ -54,6 +54,7 @@ _SENSITIVE_AUTH_PATHS: tuple[str, ...] = (
     "/system/auth/wx-login",
     "/system/auth/wx-phone-login",
     "/system/auth/wx-bind",
+    "/system/auth/mp-password-login",
     "/system/user/password/",
     "/platform/user-admin/",
 )

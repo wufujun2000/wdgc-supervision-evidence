@@ -30,7 +30,15 @@ from app.modules.tenant.project.service import ProjectMemberCRUD
 # 复用平台 API 测试的 redis keys 兼容 fixture（mock redis 的 str 模式 keys）
 pytest_plugins = ["test_tenant_platform_api", "test_tenant_isolation"]
 
-ALL_DELEGABLE = ["tenant_member_manage", "tenant_admin_manage", "project_manage", "project_member_assign"]
+ALL_DELEGABLE = [
+    "tenant_member_manage",
+    "tenant_admin_manage",
+    "project_manage",
+    "project_member_assign",
+    "tenant_audit_view",
+    "tenant_node_ext_manage",
+    "tenant_evidence_export",
+]
 
 
 def _account() -> dict:

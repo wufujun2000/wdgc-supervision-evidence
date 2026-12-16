@@ -17,6 +17,7 @@ from app.core.base_schema import AuthSchema, PageResultSchema
 from app.core.exceptions import CustomException
 from app.core.logger import logger
 from app.core.tenant_context import cleared_tenant_context
+from app.core.tenant_permission import PLATFORM_OWNER_TRANSFER_PERMISSION
 from app.modules.platform.member.crud import MemberCRUD
 from app.modules.platform.member.service import (
     SINGLE_ACTIVE_CONFLICT_MSG,
@@ -46,7 +47,7 @@ class EnterpriseService:
             raise CustomException(msg="仅平台管理员可操作", code=RET.FORBIDDEN.code)
 
     def _require_read_permission(self) -> None:
-        if self.auth.user.is_superuser or "module_platform:enterprise:transfer" in self.auth.permissions:
+        if self.auth.user.is_superuser or PLATFORM_OWNER_TRANSFER_PERMISSION in self.auth.permissions:
             return
         raise CustomException(msg="仅平台管理员或所有权移交专员可读取", code=RET.FORBIDDEN.code)
 

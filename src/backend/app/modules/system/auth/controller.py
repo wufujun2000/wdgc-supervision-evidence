@@ -20,6 +20,7 @@ from .oauth_service import OAuthProvider, finish_oauth_login, start_oauth_login
 from .schema import (
     CaptchaOutSchema,
     LoginOutSchema,
+    MpPasswordLoginSchema,
     SliderCompleteOutSchema,
     SliderCompleteSchema,
     WxBindSchema,
@@ -32,7 +33,7 @@ from .service import (
     CaptchaService,
     LoginService,
 )
-from .wx_mini_service import bind_wx_openid, get_qrcode, wx_mini_login, wx_mini_phone_login
+from .wx_mini_service import bind_wx_openid, get_qrcode, wx_mini_login, wx_mini_password_login, wx_mini_phone_login
 
 AuthRouter = APIRouter(route_class=OperationLogRoute, prefix="/auth", tags=["认证授权"])
 
@@ -198,6 +199,25 @@ async def wx_mini_phone_login_controller(
         db=db,
         code=body.code,
         login_code=body.login_code,
+    )
+    return SuccessResponse(data=result, msg="登录成功")
+
+
+@AuthRouter.post("/mp-password-login", summary="微信小程序专用账密登录", response_model=ResponseSchema[LoginOutSchema])
+async def mp_password_login_controller(
+    request: Request,
+    redis: Annotated[Redis, Depends(redis_getter)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    body: Annotated[MpPasswordLoginSchema, Body(description="微信小程序专用账密登录参数")],
+) -> JSONResponse:
+    """T-01 拍板：核验 wx.login code 确系小程序环境，签发 channel=mp（7 天 PC 档位）。"""
+    result: LoginOutSchema = await wx_mini_password_login(
+        request=request,
+        redis=redis,
+        db=db,
+        code=body.code,
+        username=body.username,
+        password=body.password,
     )
     return SuccessResponse(data=result, msg="登录成功")
 

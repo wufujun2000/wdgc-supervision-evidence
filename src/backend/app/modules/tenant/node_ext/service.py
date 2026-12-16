@@ -35,10 +35,11 @@ from app.modules.tenant.node_ext.schema import (
     ProjectBaselineLockSummaryOutSchema,
     ProjectBaselineRelockOutSchema,
     ProjectBaselineRelockSchema,
+    TenantNodeExtApiCreateSchema,
     TenantNodeExtCreateSchema,
     TenantNodeExtOutSchema,
 )
-from app.modules.tenant.project.model import BizProjectModel
+from app.modules.tenant.project.model import BizProjectMemberModel, BizProjectModel
 from app.modules.tenant.project_node.model import BizProjectNodeModel
 from evidence_contract import CATEGORY_BY_VOLUME
 
@@ -50,14 +51,18 @@ class TenantNodeExtService:
         self.db = db
 
     async def create_extension(
-        self, tenant_id: int, data: TenantNodeExtCreateSchema, *, base_version_id: int
+        self, tenant_id: int, data: TenantNodeExtCreateSchema, *, base_version_id: int, commit: bool = True
     ) -> TenantNodeExtOutSchema:
         """创建扩展节点：编号唯一、基线版本必须已发布、册号/类别按编号派生。"""
-        version = await self.db.get(PlatNodeBaselineVersionModel, base_version_id)
+        with cleared_tenant_context():
+            version = await self.db.get(PlatNodeBaselineVersionModel, base_version_id)
         if version is None or version.is_deleted:
             raise CustomException(msg=f"平台基线版本不存在: {base_version_id}", code=RET.NOT_FOUND.code)
         if version.status != 1:
-            raise CustomException(msg=f"扩展节点须对照已发布基线版本（{version.version_code} 未发布）", code=RET.CONFLICT.code)
+            raise CustomException(
+                msg=f"扩展节点须对照已发布基线版本（{version.version_code} 未发布或已归档）",
+                code=RET.CONFLICT.code,
+            )
         duplicated = (
             await self.db.execute(
                 select(BizTenantNodeExtModel.id, BizTenantNodeExtModel.is_deleted).where(
@@ -98,11 +103,12 @@ class TenantNodeExtService:
         except IntegrityError as exc:
             raise CustomException(msg=f"扩展节点编号已存在: {data.node_code}", code=RET.DATAEXIST.code) from exc
         out = TenantNodeExtOutSchema.model_validate(ext)
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
         return out
 
     async def update_extension_duty_role(
-        self, tenant_id: int, node_code: str, min_duty_role: str | None
+        self, tenant_id: int, node_code: str, min_duty_role: str | None, *, commit: bool = True
     ) -> TenantNodeExtOutSchema:
         """租户手标扩展节点最低履职角色（SA/SP/SZ，系统不推导）。"""
         if min_duty_role is not None and min_duty_role not in {"SA", "SP", "SZ"}:
@@ -121,7 +127,8 @@ class TenantNodeExtService:
         ext.min_duty_role = min_duty_role
         await self.db.flush()
         out = TenantNodeExtOutSchema.model_validate(ext)
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
         return out
 
     async def list_extensions(self, tenant_id: int, *, include_disabled: bool = False) -> list[BizTenantNodeExtModel]:
@@ -205,7 +212,26 @@ class ProjectBaselineLockService:
         expected_lock_version: int | None = None,
         commit: bool = True,
     ) -> BaselineLockOutSchema:
-        """锁定/换锁基线版本：项目行锁串行化＋显式整数乐观锁 lock_version 冲突检测；不破坏外层托管事务。"""
+        """锁定/换锁基线版本：返回当前生效锁定快照（兼容既有调用方）。"""
+        out, _prev, _changed = await self.lock_with_status(
+            tenant_id,
+            project_id,
+            baseline_version_id,
+            expected_lock_version=expected_lock_version,
+            commit=commit,
+        )
+        return out
+
+    async def lock_with_status(
+        self,
+        tenant_id: int,
+        project_id: int,
+        baseline_version_id: int,
+        *,
+        expected_lock_version: int | None = None,
+        commit: bool = True,
+    ) -> tuple[BaselineLockOutSchema, int | None, bool]:
+        """锁定/换锁基线版本：项目行锁串行化＋锁内返回 (锁快照, 原版本ID, 是否发生真实切换)。"""
         if expected_lock_version is not None and expected_lock_version < 0:
             raise CustomException(msg="非法乐观锁版本号", code=RET.DATAERR.code)
         if expected_lock_version is None:
@@ -227,7 +253,10 @@ class ProjectBaselineLockService:
         if version is None or version.is_deleted:
             raise CustomException(msg=f"平台基线版本不存在: {baseline_version_id}", code=RET.NOT_FOUND.code)
         if version.status != 1:
-            raise CustomException(msg=f"只能锁定已发布基线版本（{version.version_code} 未发布）", code=RET.CONFLICT.code)
+            raise CustomException(
+                msg=f"只能锁定已发布基线版本（{version.version_code} 未发布或已归档）",
+                code=RET.CONFLICT.code,
+            )
         if not explicit_expected:
             self.db.expire_all()
         active = await self._get_active_lock(tenant_id, project_id, for_update=True)
@@ -237,7 +266,7 @@ class ProjectBaselineLockService:
                 out = BaselineLockOutSchema.model_validate(active)
                 if commit:
                     await self.db.commit()
-                return out
+                return out, active.baseline_version_id, False
             raise CustomException(
                 msg="项目基线锁定已被并发请求变更，请重试", code=RET.CONFLICT.code
             )
@@ -246,10 +275,13 @@ class ProjectBaselineLockService:
                 out = BaselineLockOutSchema.model_validate(active)
                 if commit:
                     await self.db.commit()
-                return out
+                return out, active.baseline_version_id, False
+            previous_version_id: int | None = active.baseline_version_id
             active.status = 1
             active.replaced_time = datetime.now(UTC)
             await self.db.flush()
+        else:
+            previous_version_id = None
         lock = BizProjectBaselineLockModel(
             tenant_id=tenant_id,
             project_id=project_id,
@@ -266,7 +298,7 @@ class ProjectBaselineLockService:
         out = BaselineLockOutSchema.model_validate(lock)
         if commit:
             await self.db.commit()
-        return out
+        return out, previous_version_id, True
 
     async def assemble_project_nodes(self, tenant_id: int, project_id: int) -> AssembledNodeLibrarySchema:
         """采集装配（D-6）：项目锁定版本启用节点 ∪ 本租户启用扩展；项目必须属于当前租户。"""
@@ -316,7 +348,7 @@ class TenantProjectBaselineService:
         return project
 
     async def _require_read_access(self, project_id: int) -> None:
-        if not await has_any_permission(self.db, {"project_manage", "project_member_assign"}):
+        if not await has_any_permission(self.db, {"project_manage", "tenant_node_ext_manage", "tenant_evidence_export"}):
             await require_project_role(self.db, project_id)
 
     async def _count_existing_nodes(self, tenant_id: int, project_id: int) -> int:
@@ -508,22 +540,18 @@ class TenantProjectBaselineService:
         self, project_id: int, data: ProjectBaselineRelockSchema
     ) -> ProjectBaselineRelockOutSchema:
         """为筹备中/在监项目切换锁定基线版本；严格仅作用于换锁后新选加节点，不改存量节点快照。"""
-        await require_permission(self.db, "project_manage")
+        await require_permission(self.db, "tenant_node_ext_manage")
         tenant_id = self._require_tenant_id()
         await self._require_project(tenant_id, project_id)
 
         lock_svc = ProjectBaselineLockService(self.db)
-        old_lock = await lock_svc._get_active_lock(tenant_id, project_id)
-        previous_version_id = old_lock.baseline_version_id if old_lock is not None else None
-
-        new_lock = await lock_svc.lock(
+        new_lock, previous_version_id, changed = await lock_svc.lock_with_status(
             tenant_id,
             project_id,
             data.baseline_version_id,
             expected_lock_version=data.expected_lock_version,
             commit=False,
         )
-        changed = previous_version_id != new_lock.baseline_version_id
         existing_node_count = await self._count_existing_nodes(tenant_id, project_id)
         version_map = await self._load_version_map({new_lock.baseline_version_id})
 
@@ -550,6 +578,80 @@ class TenantProjectBaselineService:
             changed=changed,
             existing_node_count=existing_node_count,
             note=self._RELOCK_NOTE,
+        )
+        await self.db.commit()
+        return out
+
+
+class TenantNodeExtApiService:
+    """租户扩展节点 REST 控制器编排服务（统一校验 tenant_node_ext_manage 并写审计）。"""
+
+    def __init__(self, auth: AuthSchema, db: AsyncSession) -> None:
+        self.auth = auth
+        self.db = db
+
+    async def list_extensions(self, *, include_disabled: bool = False) -> list[TenantNodeExtOutSchema]:
+        tenant_id = TenantRequestContext.require_tenant_id()
+        if include_disabled:
+            await require_permission(self.db, "tenant_node_ext_manage")
+        elif not await has_any_permission(
+            self.db, {"tenant_node_ext_manage", "project_manage", "tenant_evidence_export"}
+        ):
+            context = TenantRequestContext.get()
+            if context is None or context.member_id is None:
+                raise CustomException(msg="缺少租户成员上下文", code=RET.FORBIDDEN.code)
+            has_appt = await self.db.scalar(
+                select(BizProjectMemberModel.id)
+                .where(
+                    BizProjectMemberModel.tenant_id == tenant_id,
+                    BizProjectMemberModel.member_id == context.member_id,
+                    BizProjectMemberModel.status == 0,
+                    BizProjectMemberModel.is_deleted.is_(False),
+                )
+                .limit(1)
+            )
+            if has_appt is None:
+                raise CustomException(msg="缺少租户扩展节点查阅权限", code=RET.FORBIDDEN.code)
+
+        rows = await TenantNodeExtService(self.db).list_extensions(tenant_id, include_disabled=include_disabled)
+        return [TenantNodeExtOutSchema.model_validate(row) for row in rows]
+
+    async def create_extension(self, data: TenantNodeExtApiCreateSchema) -> TenantNodeExtOutSchema:
+        await require_permission(self.db, "tenant_node_ext_manage")
+        tenant_id = TenantRequestContext.require_tenant_id()
+        out = await TenantNodeExtService(self.db).create_extension(
+            tenant_id, data, base_version_id=data.base_version_id, commit=False
+        )
+        await write_identity_audit(
+            self.db,
+            event_type="tenant_node_ext_create",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=tenant_id,
+            detail={
+                "ext_id": out.id,
+                "node_code": out.node_code,
+                "capture_mode": out.capture_mode,
+                "min_duty_role": out.min_duty_role,
+                "base_version_id": out.base_version_id,
+            },
+        )
+        await self.db.commit()
+        return out
+
+    async def update_duty_role(self, node_code: str, min_duty_role: str | None) -> TenantNodeExtOutSchema:
+        await require_permission(self.db, "tenant_node_ext_manage")
+        tenant_id = TenantRequestContext.require_tenant_id()
+        out = await TenantNodeExtService(self.db).update_extension_duty_role(
+            tenant_id, node_code, min_duty_role, commit=False
+        )
+        await write_identity_audit(
+            self.db,
+            event_type="tenant_node_ext_duty_role",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=tenant_id,
+            detail={"ext_id": out.id, "node_code": out.node_code, "min_duty_role": out.min_duty_role},
         )
         await self.db.commit()
         return out

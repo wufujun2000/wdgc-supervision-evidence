@@ -580,6 +580,118 @@ async def wx_mini_phone_login(
     return LoginService.build_login_out(token=token, user=user, with_mobile=True)
 
 
+async def wx_mini_password_login(
+    *,
+    request: Request,
+    redis: Redis,
+    db: AsyncSession,
+    code: str,
+    username: str,
+    password: str,
+) -> LoginOutSchema:
+    """微信小程序专用账密登录（T-01 拍板）：先经 code2session 核验小程序环境，再走账密校验与 5 错锁。
+
+    - 不绑定 openid，不拦截 TENANT_OWNER / TENANT_ADMIN 兼任 SZ；
+    - 签发 channel="mp"（放行现场实拍）且沿用 S-05 7 天 PC 档位 TTL（forced_token_client="pc"）。
+    """
+    import ua_parser
+
+    from app.common import error_codes
+    from app.modules.system.auth.service import (
+        _get_dummy_timing_hash,
+        _write_login_log,
+        check_password_lock,
+        clear_password_failures,
+        find_user_by_account,
+        register_password_failure,
+    )
+    from app.utils.ip_local_util import IpLocalUtil
+    from app.utils.password_util import PwdUtil
+
+    ua_result = ua_parser.parse(request.headers.get("user-agent") or "")
+    request_ip = get_client_ip(request)
+    await LoginService._check_login_rate_limit(redis=redis, request_ip=request_ip)
+    login_location = await IpLocalUtil.resolve_location(redis, request_ip)
+    login_os = ua_result.os.family if ua_result.os else "Unknown"
+    login_browser = ua_result.user_agent.family if ua_result.user_agent else "Unknown"
+
+    # 1. 强校验 wx.login code 确认请求确实源自微信小程序环境（fail closed）
+    await code2session(code=code)
+
+    # 2. 按用户名或 11 位手机号查找账号，严格保持防枚举与 5 错锁 15 分钟策略
+    acct = (username or "").strip()
+    user = await find_user_by_account(db, acct, with_roles_menus=True)
+    if not user:
+        await PwdUtil.averify_password(plain_password=password, password_hash=_get_dummy_timing_hash())
+        await _write_login_log(
+            username=acct,
+            status=2,
+            login_ip=request_ip,
+            login_location=login_location,
+            request_os=login_os,
+            request_browser=login_browser,
+            msg="账号或密码错误",
+        )
+        raise CustomException(msg="账号或密码错误", code=RET.UNAUTHORIZED.code)
+
+    await check_password_lock(redis, user.id)
+    if not await PwdUtil.averify_password(plain_password=password, password_hash=user.password):
+        await register_password_failure(redis, user.id)
+        await _write_login_log(
+            username=acct,
+            status=2,
+            login_ip=request_ip,
+            login_location=login_location,
+            request_os=login_os,
+            request_browser=login_browser,
+            msg="账号或密码错误",
+        )
+        raise CustomException(msg="账号或密码错误", code=RET.UNAUTHORIZED.code)
+
+    if user.status == 1:
+        await _write_login_log(
+            username=acct,
+            status=2,
+            login_ip=request_ip,
+            login_location=login_location,
+            request_os=login_os,
+            request_browser=login_browser,
+            msg="用户已被停用",
+        )
+        raise CustomException(msg="用户已被停用", code=RET.FORBIDDEN.code, error_code=error_codes.USER_DISABLED)
+
+    await _write_login_log(
+        username=user.username,
+        status=1,
+        login_ip=request_ip,
+        login_location=login_location,
+        request_os=login_os,
+        request_browser=login_browser,
+        msg="小程序账密登录成功",
+    )
+    await clear_password_failures(redis, user.id)
+    if PwdUtil.needs_rehash(user.password):
+        user.password = await PwdUtil.ahash_password(password=password)
+        await db.flush()
+
+    refreshed = await UserCRUD(AuthSchema(), db).update_last_login(id=user.id)
+    if not refreshed:
+        raise CustomException(msg="账号或密码错误", code=RET.UNAUTHORIZED.code)
+
+    token = await LoginService.create_token(
+        request=request,
+        redis=redis,
+        user=refreshed,
+        login_type="mp_password",
+        login_location=login_location,
+        db=db,
+        forced_token_client="pc",
+        channel="mp",
+    )
+    logger.info(f"微信小程序专用账密登录成功: {refreshed.username}")
+    return LoginService.build_login_out(token=token, user=refreshed, channel="mp")
+
+
 # =================================================== #
 # *************** 订阅消息发送能力 ******************* #
 # =================================================== #
