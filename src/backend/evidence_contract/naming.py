@@ -262,7 +262,7 @@ def build_media_relpath(
     seq: int | None = None,
     allow_hazard_video: bool = False,
 ) -> PurePosixPath:
-    """标准清单媒体对象键：``{项目}/{类别目录}/{阶段目录}/{YYYYMMDD}/{photo|video}/{文件名}``。"""
+    """标准清单媒体 B304 逻辑归档路径：``{项目}/{类别目录}/{阶段目录}/{YYYYMMDD}/{photo|video}/{文件名}``。"""
     cat_dir, stage_dir = _require_list_dirs(category_code, stage_code)
     filename = build_media_filename(
         project_code=project_code,
@@ -297,7 +297,7 @@ def build_paper_relpath(
     ext: str | None = None,
     seq: int | None = None,
 ) -> PurePosixPath:
-    """纸质单据对象键：``{项目}/{类别目录}/{阶段目录}/{YYYYMMDD}/paper/{文件名}``。"""
+    """纸质单据 B304 逻辑归档路径：``{项目}/{类别目录}/{阶段目录}/{YYYYMMDD}/paper/{文件名}``。"""
     cat_dir, stage_dir = _require_list_dirs(category_code, stage_code)
     filename = build_paper_filename(
         project_code=project_code,
@@ -330,7 +330,7 @@ def build_nonlist_relpath(
     seq: int | None = None,
     ext: str | None = None,
 ) -> PurePosixPath:
-    """非清单媒体对象键：``{项目}/00_非清单影像/{三类子目录}/{YYYYMMDD}/{photo|video|paper}/{文件名}``。
+    """非清单媒体 B304 逻辑归档路径：``{项目}/00_非清单影像/{三类子目录}/{YYYYMMDD}/{photo|video|paper}/{文件名}``。
 
     与标准清单目录的差异：以"三类子目录"替代"阶段目录"层级；B003 阶段编码仍在文件名中表达。
     非清单媒体不计入 215 节点采集完整度分母（D-3）。
