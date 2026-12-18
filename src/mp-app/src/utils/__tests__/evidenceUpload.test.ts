@@ -244,6 +244,16 @@ describe('evidenceUpload', () => {
     expect(sleep).toHaveBeenCalledWith(2)
   })
 
+  it('uses the architecture default 1s, 2s, and 4s retry backoff', async () => {
+    const { api, sleep, dependencies, options } = fixture()
+    delete dependencies.retryDelayMs
+    api.uploadFailures = [new Error('offline-1'), new Error('offline-2'), new Error('offline-3')]
+
+    await uploadEvidenceFile(options, dependencies)
+
+    expect(sleep.mock.calls).toEqual([[1_000], [2_000], [4_000]])
+  })
+
   it('does not blindly retry a 4xx response', async () => {
     const { api, sleep, storage, dependencies, options } = fixture()
     api.uploadFailures = [Object.assign(new Error('bad request'), { statusCode: 400 })]
@@ -333,6 +343,31 @@ describe('evidenceUpload', () => {
 
     expect(api.uploadChunk).not.toHaveBeenCalled()
     expect(api.complete).toHaveBeenCalledWith('saved-session')
+  })
+
+  it('triggers lease recovery once after remote_uploading polling times out', async () => {
+    const { bytes, api, storage, dependencies, options } = fixture()
+    persistSession(storage, options, digest(bytes))
+    api.session = sessionOf({ session_id: 'saved-session', status: 'remote_uploading', received_chunks: [0, 1, 2] })
+
+    const result = await uploadEvidenceFile(options, { ...dependencies, pollTimeoutMs: 0 })
+
+    expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.uploadChunk).not.toHaveBeenCalled()
+    expect(result.sessionId).toBe('saved-session')
+  })
+
+  it('treats a 409 recovery response as still processing without retry loops', async () => {
+    const { bytes, api, storage, dependencies, options } = fixture()
+    persistSession(storage, options, digest(bytes))
+    api.session = sessionOf({ session_id: 'saved-session', status: 'remote_uploading', received_chunks: [0, 1, 2] })
+    api.complete = vi.fn(() => Object.assign(Promise.reject(Object.assign(new Error('conflict'), { statusCode: 409 })), { abort: vi.fn() }))
+
+    await expect(uploadEvidenceFile(options, { ...dependencies, pollTimeoutMs: 0 })).rejects.toThrow('远端仍在处理')
+
+    expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.uploadChunk).not.toHaveBeenCalled()
+    expect(storage.get(getEvidenceSessionStorageKey(options.projectId, digest(bytes)))).toBeDefined()
   })
 
   it('keeps recoverable state when remote completion fails', async () => {

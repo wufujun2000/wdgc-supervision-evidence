@@ -35,10 +35,20 @@ class BizEvidenceUploadSessionModel(TenantModelMixin, UserMixin):
     total_chunks: Mapped[int] = mapped_column(Integer, nullable=False, comment="客户端分片总数")
     temp_path: Mapped[str] = mapped_column(String(1024), nullable=False, comment="私有聚合临时文件路径")
     status: Mapped[str] = mapped_column(
-        String(24), default="uploading", nullable=False, index=True, comment="uploading/remote_uploading/done/failed/aborted"
+        String(24),
+        default="uploading",
+        nullable=False,
+        index=True,
+        comment="uploading/remote_uploading/done/failed/expired/aborted",
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, comment="会话过期时间(UTC)")
     remote_key: Mapped[str] = mapped_column(String(512), nullable=False, comment="确定性S3对象键")
+    remote_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None, nullable=True, comment="本次远端最终化租约开始时间(UTC)"
+    )
+    finalization_token: Mapped[str | None] = mapped_column(
+        String(64), default=None, nullable=True, comment="本次远端最终化唯一令牌"
+    )
     remote_version_id: Mapped[str | None] = mapped_column(String(128), default=None, nullable=True, comment="S3对象版本ID")
     legal_hold_status: Mapped[str] = mapped_column(
         String(16), default="pending", nullable=False, comment="证据LegalHold状态(pending/on)"
