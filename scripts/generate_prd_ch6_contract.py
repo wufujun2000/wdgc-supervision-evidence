@@ -11,12 +11,12 @@
     python scripts/generate_prd_ch6_contract.py --check    # 只校验：生成物与 SSOT 不一致时退出码 1（CI/测试用）
 """
 
-from dataclasses import asdict
-from datetime import UTC, datetime
 import hashlib
 import json
-from pathlib import Path
 import sys
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src" / "backend"))
@@ -283,14 +283,15 @@ def render() -> str:
         "",
         f"- V 类应急视频（含连拍序号）：`{example_v}`",
         f"- P 类隐患整改前视频解锁示例：`{example_p_hazard_video}`",
-        f"- 验收 P 类照片对象键：`{example_p_path}`",
+        f"- 验收 P 类照片 B304 逻辑归档路径：`{example_p_path}`",
         f"- 纸质单据现场相机翻拍（含点号表号）：`{example_paper}`",
-        f"- 非清单（跨类别应急演练）对象键：`{example_nonlist}`",
+        f"- 非清单（跨类别应急演练）B304 逻辑归档路径：`{example_nonlist}`",
         "",
         "### 一致性校验（可执行）",
         "",
         "- `B002=00` ⟺ `B004=T-00` ⟺ 存储路径位于 `00_非清单影像/`；`B002=01~11` ⟺ 节点册号↔类别码一致。",
-        "- 存储路径（B304）必须为 6 段相对路径：项目编码/目录/子目录/YYYYMMDD/介质/文件名，逐段核验日期与 B001~B007/B105 一致性，禁绝对路径与 `..` 越界。",
+        "- 存储路径（B304）必须为 6 段业务逻辑归档相对路径：项目编码/目录/子目录/YYYYMMDD/介质/文件名，逐段核验日期与 B001~B007/B105 一致性，禁绝对路径与 `..` 越界；B304 不直接作为云端物理对象键。",
+        "- 云端物理对象键由服务端另行生成为纯 ASCII 不可变键 `evidence/{tenant_id}/{project_id}/{session_uuid}{ext}`，其中 `session_uuid` 是上传会话 UUID、不是 B011 影像全局 GUID；业务表须保存 B304 与内部物理键映射，合规证据包导出须严格按 B304 六段目录组织（见 ADR-004）。",
         "",
         "## 6.5 对象级留存与 WORM（D-2，DEC-003 选项 B ＋ DEC-005 瘦身四档）",
         "",

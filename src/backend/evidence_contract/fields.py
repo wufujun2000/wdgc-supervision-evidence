@@ -94,7 +94,8 @@ FIELD_DICTIONARY: tuple[FieldDef, ...] = (
     FieldDef("B303", "上传操作人工号", FieldGroup.ATTESTATION_SYSTEM, "string", True,
              "企业内工号（biz_tenant_member.emp_no）", "实际上传操作人（可与 B008 拍摄人不同）。"),
     FieldDef("B304", "原始文件存储路径", FieldGroup.ATTESTATION_SYSTEM, "string", True,
-             "6 段对象存储相对对象键，须与 B001~B007/命名公式完全一致", "原始文件在对象存储中的定位。"),
+             "6 段业务逻辑归档相对路径，须与 B001~B007/命名公式完全一致；不直接作为云端物理对象键",
+             "业务检索与证据包导出的逻辑定位；云端物理对象键由服务端另行生成并保存内部映射。"),
 )
 
 FIELD_GROUPS: dict[FieldGroup, tuple[FieldDef, ...]] = {

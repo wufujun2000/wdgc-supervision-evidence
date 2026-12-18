@@ -88,3 +88,12 @@
 **雨云 ROS 已通过本项目最核心的 Legal Hold → COMPLIANCE Retention → 到期受控删除技术链路，且测试清理完整。**
 
 2MiB 直接分片限制已形成双层工程方案并完成本地验证；长期年限和实例级高权未覆盖、实际成本与阿里云对照未完成。因此当前只能判定为“ROS 单项技术 PoC 通过”，不能提前写成“T-0018 选型完成”。
+
+---
+
+## 9. 后续补证（2026-12-19）
+
+- 实例级高权矩阵已补做：直接版本删除、COMPLIANCE 绕过与缩短 Retention 均被阻断；实例级密钥可显式 Legal Hold OFF，已按 break-glass 管理边界记录。见 [`t0018-rainyun-ros-instance-privilege-verification-2026-12-19.md`](./t0018-rainyun-ros-instance-privilege-verification-2026-12-19.md)。
+- 公开套餐分档成本模型已完成，见 [`t0018-rainyun-ros-cost-estimate-2026-12-18.md`](./t0018-rainyun-ros-cost-estimate-2026-12-18.md)；主站额外快照请求返回 HTTP 403，不作为看板成本估算的阻断条件。
+- 项目负责人已拍板一期锁定雨云 ROS 并豁免阿里云对照，供应商选择与路径增订见 `docs/03-architecture/ADR-004-rainyun-ros-storage-and-key-layout.md`。
+- 上述补证不追溯改写本报告当时的局限声明；3 年／5 年及 Legal Hold 无限期仍以官方书面确认为准。
