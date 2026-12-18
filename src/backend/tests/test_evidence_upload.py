@@ -7,15 +7,19 @@ import hashlib
 import os
 import stat
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request as StarletteRequest
 
+from app.common import error_codes
 from app.common.enums import RET
 from app.core.base_schema import AuthSchema, CoreUserSchema
 from app.core.database import async_db_session
@@ -26,6 +30,7 @@ from app.modules.mp.evidence.model import BizEvidenceUploadChunkModel, BizEviden
 from app.modules.mp.evidence.schema import EvidenceUploadInitSchema, EvidenceUploadSessionOutSchema
 from app.modules.mp.evidence.service import REMOTE_UPLOAD_LEASE, EvidenceUploadService
 from app.modules.platform.enterprise.model import EnterpriseModel
+from app.modules.system.log.model import OperationLogModel
 from app.modules.system.user.model import UserModel
 from app.modules.task.storage.core.base import encrypt_password
 from app.modules.task.storage.core.factory import StorageAdapterFactory
@@ -34,6 +39,7 @@ from app.modules.task.storage.node.model import StorageNodeModel
 from app.modules.task.storage.node.service import StorageNodeService
 from app.modules.tenant.member.model import BizTenantMemberModel
 from app.modules.tenant.project.model import BizProjectMemberModel, BizProjectModel
+from app.modules.tenant.project.schema import ProjectStatus
 
 CHUNK = 2 * 1024 * 1024
 
@@ -179,6 +185,33 @@ def _context(tenant_id: int, member_id: int | None) -> None:
     TenantRequestContext.set(TenantRequestContext(tenant_id=tenant_id, member_id=member_id))
 
 
+def _http_evidence_app(env):
+    """覆盖 MP 渠道认证与请求级 DB 会话，实例化真实证据 HTTP 路由。"""
+    from conftest import _app
+
+    async def _request_db():
+        async with async_db_session() as session, session.begin():
+            TenantRequestContext.set(TenantRequestContext(tenant_id=env.tenant_id, member_id=env.member_id))
+            try:
+                yield session
+            finally:
+                TenantRequestContext.clear()
+
+    _app.dependency_overrides[require_mp_channel] = lambda: _auth(env.user_id)
+    _app.dependency_overrides[db_getter] = _request_db
+    return _app
+
+
+@contextmanager
+def _http_evidence(env):
+    app = _http_evidence_app(env)
+    try:
+        yield app
+    finally:
+        app.dependency_overrides.pop(require_mp_channel, None)
+        app.dependency_overrides.pop(db_getter, None)
+
+
 async def _create(db: AsyncSession, env, payload: bytes, filename: str = "scene.jpg") -> EvidenceUploadSessionOutSchema:
     return await EvidenceUploadService(_auth(env.user_id), db).create(_init(env.project_id, payload, filename))
 
@@ -290,6 +323,7 @@ async def test_missing_hash_signature_and_remote_failure_retry(env) -> None:
         _FakeS3Adapter.failures = 1
         with pytest.raises(CustomException) as failed:
             await service.complete(session.session_id)
+        assert failed.value.code == RET.BAD_GATEWAY.code
         assert "secret" not in str(failed.value)
         failed_view = await service.get(session.session_id)
         assert failed_view.status == "failed" and "secret" not in (failed_view.error_message or "")
@@ -794,3 +828,350 @@ async def test_file_write_db_failure_can_be_rewritten(env, monkeypatch: pytest.M
     async with async_db_session() as retry_db:
         result = await EvidenceUploadService(_auth(env.user_id), retry_db).put_chunk(session.session_id, 0, _sha(payload), _stream(payload))
         assert result.received_chunks == [0]
+
+
+async def test_jpeg_complete_validates_bounded_tail_window(env) -> None:
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    jpeg = _jpeg(128)
+    cases = [
+        (jpeg + b"vendor-appended-bytes", "vendor.jpg", True),
+        (jpeg + b"v" * 65534, "tail-window-in.jpg", True),
+        (jpeg + b"v" * 65535, "tail-window-out.jpg", False),
+        (b"\xff\xd8\xff" + b"x" * 128, "no-eoi.jpg", False),
+    ]
+    async with async_db_session() as db:
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        for payload, filename, accepted in cases:
+            session = await _create(db, env, payload, filename=filename)
+            await db.commit()
+            await _put_all(db, env, session.session_id, payload)
+            await db.commit()
+            if accepted:
+                done = await service.complete(session.session_id)
+                assert done.status == "done"
+            else:
+                with pytest.raises(CustomException, match="文件签名"):
+                    await service.complete(session.session_id)
+
+
+@pytest.mark.parametrize("status", [ProjectStatus.PREPARING, ProjectStatus.STOPPED, ProjectStatus.COMPLETED])
+async def test_non_in_supervision_project_allows_member_get_and_abort(env, status: ProjectStatus) -> None:
+    payload = _jpeg(128)
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        view_session = await _create(db, env, payload, filename="view.jpg")
+        abort_session = await _create(db, env, payload, filename="abort.jpg")
+        await db.commit()
+        project = await db.get(BizProjectModel, env.project_id)
+        assert project is not None
+        project.status = int(status)
+        await db.commit()
+
+        viewed = await service.get(view_session.session_id)
+        assert viewed.status == "uploading" and viewed.session_id == view_session.session_id
+        aborted = await service.abort(abort_session.session_id)
+        assert aborted.status == "aborted" and aborted.error_message == "上传会话已由用户终止"
+        assert (await service.get(abort_session.session_id)).status == "aborted"
+
+
+@pytest.mark.parametrize("status", [ProjectStatus.PREPARING, ProjectStatus.STOPPED, ProjectStatus.COMPLETED])
+async def test_non_in_supervision_project_blocks_create_put_complete(env, status: ProjectStatus) -> None:
+    payload = _jpeg(128)
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        put_session = await _create(db, env, payload, filename="put.jpg")
+        complete_session = await _create(db, env, payload, filename="complete.jpg")
+        await db.commit()
+        await _put_all(db, env, complete_session.session_id, payload)
+        await db.commit()
+        project = await db.get(BizProjectModel, env.project_id)
+        assert project is not None
+        project.status = int(status)
+        await db.commit()
+
+        operations = (
+            lambda: service.create(_init(env.project_id, payload, filename="blocked.jpg")),
+            lambda: service.put_chunk(put_session.session_id, 0, _sha(payload), _stream(payload)),
+            lambda: service.complete(complete_session.session_id),
+        )
+        for operation in operations:
+            with pytest.raises(CustomException) as blocked:
+                await operation()
+            assert blocked.value.code == RET.CONFLICT.code
+            assert blocked.value.error_code == error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS
+
+
+async def test_temp_read_failure_maps_bad_gateway_and_keeps_failed_recovery(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = _jpeg(128)
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        session = await _create(db, env, payload)
+        await db.commit()
+        await _put_all(db, env, session.session_id, payload)
+        await db.commit()
+        original_upload = _FakeS3Adapter.upload_evidence
+
+        async def _deny_temp_read(self, *args, **kwargs):
+            raise PermissionError("temporary evidence file unreadable")
+
+        monkeypatch.setattr(_FakeS3Adapter, "upload_evidence", _deny_temp_read)
+        with pytest.raises(CustomException) as denied:
+            await service.complete(session.session_id)
+        assert denied.value.code == RET.BAD_GATEWAY.code
+        failed = await service.get(session.session_id)
+        assert failed.status == "failed"
+
+        monkeypatch.setattr(_FakeS3Adapter, "upload_evidence", original_upload)
+        recovered = await service.complete(session.session_id)
+        assert recovered.status == "done"
+
+
+async def test_http_complete_upstream_failure_returns_502_and_recovers(env, test_client: TestClient) -> None:
+    payload = _jpeg(128)
+    with _http_evidence(env):
+        response = test_client.post(
+            "/mp/evidence/multipart/init",
+            json={
+                "project_id": env.project_id,
+                "filename": "http-failure.jpg",
+                "file_size": len(payload),
+                "sha256": _sha(payload),
+                "content_type": "image/jpeg",
+            },
+        )
+        assert response.status_code == 200, response.text
+        session_id = response.json()["data"]["session_id"]
+        response = test_client.put(
+            f"/mp/evidence/multipart/{session_id}/chunks/0",
+            content=payload,
+            headers={"Content-Type": "application/octet-stream", "X-Chunk-SHA256": _sha(payload)},
+        )
+        assert response.status_code == 200 and response.json()["data"]["received_chunks"] == [0]
+        _FakeS3Adapter.failures = 1
+        response = test_client.post(f"/mp/evidence/multipart/{session_id}/complete")
+        assert response.status_code == 502, response.text
+        body = response.json()
+        assert body["status_code"] == 502 and body["code"] == RET.BAD_GATEWAY.code
+        assert "secret" not in response.text
+        response = test_client.get(f"/mp/evidence/multipart/{session_id}")
+        assert response.status_code == 200 and response.json()["data"]["status"] == "failed"
+        response = test_client.post(f"/mp/evidence/multipart/{session_id}/complete")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "done"
+
+
+async def test_http_non_in_supervision_project_returns_409_and_allows_get_abort(env, test_client: TestClient) -> None:
+    payload = _jpeg(64)
+    with _http_evidence(env):
+        init_body = {
+            "project_id": env.project_id,
+            "filename": "stopped.jpg",
+            "file_size": len(payload),
+            "sha256": _sha(payload),
+            "content_type": "image/jpeg",
+        }
+        response = test_client.post("/mp/evidence/multipart/init", json=init_body)
+        assert response.status_code == 200, response.text
+        session_id = response.json()["data"]["session_id"]
+        response = test_client.post("/mp/evidence/multipart/init", json={**init_body, "filename": "write.jpg"})
+        assert response.status_code == 200, response.text
+        write_session_id = response.json()["data"]["session_id"]
+
+        async with async_db_session() as db, db.begin():
+            project = await db.get(BizProjectModel, env.project_id)
+            assert project is not None
+            project.status = int(ProjectStatus.STOPPED)
+
+        response = test_client.get(f"/mp/evidence/multipart/{session_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "uploading"
+        response = test_client.delete(f"/mp/evidence/multipart/{session_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "aborted"
+        response = test_client.put(
+            f"/mp/evidence/multipart/{write_session_id}/chunks/0",
+            content=payload,
+            headers={"Content-Type": "application/octet-stream", "X-Chunk-SHA256": _sha(payload)},
+        )
+        assert response.status_code == 409, response.text
+        response = test_client.post(f"/mp/evidence/multipart/{write_session_id}/complete")
+        assert response.status_code == 409, response.text
+        response = test_client.post("/mp/evidence/multipart/init", json={**init_body, "filename": "blocked.jpg"})
+        assert response.status_code == 409, response.text
+        body = response.json()
+        assert body["status_code"] == 409 and body["error_code"] == error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS
+
+
+async def test_streaming_put_logs_safe_metadata_without_body_read_or_warning(env, test_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    warnings: list[str] = []
+
+    def _capture(message) -> None:
+        warnings.append(message.record["message"])
+
+    sink_id = logger.add(_capture, level="WARNING")
+    binary_reads: list[tuple[str, str]] = []
+    original_body = StarletteRequest.body
+    original_form = StarletteRequest.form
+
+    async def _tracked_body(self):
+        if self.headers.get("content-type", "").lower().startswith("application/octet-stream"):
+            binary_reads.append(("body", self.url.path))
+        return await original_body(self)
+
+    def _tracked_form(self, *args, **kwargs):
+        if self.headers.get("content-type", "").lower().startswith("application/octet-stream"):
+            binary_reads.append(("form", self.url.path))
+        return original_form(self, *args, **kwargs)
+
+    monkeypatch.setattr(StarletteRequest, "body", _tracked_body)
+    monkeypatch.setattr(StarletteRequest, "form", _tracked_form)
+    payload = b"\xff\xd8\xff" + b"RAW_BODY_SHOULD_NOT_BE_LOGGED" + b"x" * 128 + b"\xff\xd9"
+    filename = f"stream-log-{uuid.uuid4().hex[:10]}.jpg"
+    try:
+        with _http_evidence(env):
+            response = test_client.post(
+                "/mp/evidence/multipart/init",
+                json={
+                    "project_id": env.project_id,
+                    "filename": filename,
+                    "file_size": len(payload),
+                    "sha256": _sha(payload),
+                    "content_type": "image/jpeg",
+                },
+            )
+            assert response.status_code == 200, response.text
+            session_id = response.json()["data"]["session_id"]
+            chunk_path = f"/mp/evidence/multipart/{session_id}/chunks/0"
+            for _ in range(2):
+                response = test_client.put(
+                    chunk_path,
+                    content=payload,
+                    headers={"Content-Type": "application/octet-stream", "X-Chunk-SHA256": _sha(payload)},
+                )
+                assert response.status_code == 200 and response.json()["data"]["received_chunks"] == [0]
+
+        assert binary_reads == []
+        assert not [item for item in warnings if "操作日志采集异常" in item]
+        async with async_db_session() as db:
+            chunk_logs = list(
+                await db.scalars(
+                    select(OperationLogModel)
+                    .where(OperationLogModel.request_path == chunk_path)
+                    .order_by(OperationLogModel.id)
+                )
+            )
+            init_logs = list(
+                await db.scalars(
+                    select(OperationLogModel)
+                    .where(OperationLogModel.request_path == "/mp/evidence/multipart/init")
+                    .order_by(OperationLogModel.id.desc())
+                    .limit(50)
+                )
+            )
+        assert len(chunk_logs) == 2
+        for row in chunk_logs:
+            payload_text = row.request_payload or ""
+            assert "RAW_BODY_SHOULD_NOT_BE_LOGGED" not in payload_text
+            assert "application/octet-stream" in payload_text
+            assert str(len(payload)) in payload_text
+            assert '"path_params"' in payload_text and session_id in payload_text
+        assert "stream consumed" in (chunk_logs[0].request_payload or "")
+        assert "omitted" in (chunk_logs[1].request_payload or "")
+        matching_init = [row for row in init_logs if filename in (row.request_payload or "")]
+        assert matching_init and '"body"' in (matching_init[0].request_payload or "")
+    finally:
+        logger.remove(sink_id)
+
+
+async def test_modified_content_type_duplicate_put_big_body_skips_log_read_and_raw_body(
+    env, test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings: list[str] = []
+
+    def _capture(message) -> None:
+        warnings.append(message.record["message"])
+
+    sink_id = logger.add(_capture, level="WARNING")
+    body_calls: list[str] = []
+    form_calls: list[str] = []
+    original_body = StarletteRequest.body
+    original_form = StarletteRequest.form
+
+    async def _tracked_body(self):
+        if "/chunks/" in self.url.path:
+            body_calls.append(self.url.path)
+        return await original_body(self)
+
+    def _tracked_form(self, *args, **kwargs):
+        if "/chunks/" in self.url.path:
+            form_calls.append(self.url.path)
+        return original_form(self, *args, **kwargs)
+
+    monkeypatch.setattr(StarletteRequest, "body", _tracked_body)
+    monkeypatch.setattr(StarletteRequest, "form", _tracked_form)
+    marker = b"MODIFIED_HEADER_RAW_BODY_MUST_NOT_BE_LOGGED"
+    payload = b"\xff\xd8\xff" + marker + b"x" * (128 * 1024) + b"\xff\xd9"
+    assert len(payload) > 64 * 1024
+    filename = f"modified-header-{uuid.uuid4().hex[:10]}.jpg"
+    try:
+        with _http_evidence(env):
+            response = test_client.post(
+                "/mp/evidence/multipart/init",
+                json={
+                    "project_id": env.project_id,
+                    "filename": filename,
+                    "file_size": len(payload),
+                    "sha256": _sha(payload),
+                    "content_type": "image/jpeg",
+                },
+            )
+            assert response.status_code == 200, response.text
+            session_id = response.json()["data"]["session_id"]
+            chunk_path = f"/mp/evidence/multipart/{session_id}/chunks/0"
+            response = test_client.put(
+                chunk_path,
+                content=payload,
+                headers={"Content-Type": "application/octet-stream", "X-Chunk-SHA256": _sha(payload)},
+            )
+            assert response.status_code == 200 and response.json()["data"]["received_chunks"] == [0]
+            response = test_client.put(
+                chunk_path,
+                content=payload,
+                headers={"Content-Type": "image/jpeg", "X-Chunk-SHA256": _sha(payload)},
+            )
+            assert response.status_code == 200 and response.json()["data"]["received_chunks"] == [0]
+
+        assert body_calls == [] and form_calls == []
+        assert not [item for item in warnings if "操作日志采集异常" in item]
+        async with async_db_session() as db:
+            chunk_logs = list(
+                await db.scalars(
+                    select(OperationLogModel)
+                    .where(OperationLogModel.request_path == chunk_path)
+                    .order_by(OperationLogModel.id)
+                )
+            )
+        assert len(chunk_logs) == 2
+        for row in chunk_logs:
+            payload_text = row.request_payload or ""
+            assert marker.decode() not in payload_text
+            assert str(len(payload)) in payload_text
+            assert '"path_params"' in payload_text and session_id in payload_text
+        first_payload = chunk_logs[0].request_payload or ""
+        assert "application/octet-stream" in first_payload and "stream consumed" in first_payload
+        changed_payload = chunk_logs[1].request_payload or ""
+        assert '"content_type": "image/jpeg"' in changed_payload
+        assert "omitted" in changed_payload
+    finally:
+        logger.remove(sink_id)

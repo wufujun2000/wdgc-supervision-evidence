@@ -277,12 +277,15 @@ describe('evidenceUpload', () => {
 
   it('cancels the active request, rejects as cancelled, and preserves the session', async () => {
     const { api, storage, dependencies, options } = fixture()
-    const pending = Promise.withResolvers<EvidenceMultipartSession>()
+    let rejectPending: (reason?: unknown) => void = () => {}
+    const pending = new Promise<EvidenceMultipartSession>((_resolve, reject) => {
+      rejectPending = reject
+    })
     const abort = vi.fn(() => {
-      pending.reject(new Error('request aborted'))
+      rejectPending(new Error('request aborted'))
       return Promise.resolve()
     })
-    api.uploadChunk.mockImplementationOnce(() => Object.assign(pending.promise, { abort }))
+    api.uploadChunk.mockImplementationOnce(() => Object.assign(pending, { abort }))
     const task = uploadEvidenceFile(options, dependencies)
     await vi.waitFor(() => expect(api.uploadChunk).toHaveBeenCalledTimes(1))
 
@@ -320,13 +323,79 @@ describe('evidenceUpload', () => {
     expect(storage.values.size).toBe(0)
   })
 
-  it('retries the idempotent complete request after a network failure', async () => {
-    const { api, dependencies, options } = fixture()
-    api.completeFailures = [new Error('connection reset')]
+  it('refreshes with GET after initial complete times out, then polls remote_uploading to done', async () => {
+    const { api, storage, dependencies, options } = fixture()
+    api.completeFailures = [new Error('request timeout')]
+    api.get
+      .mockImplementationOnce(() => requestOf({ ...api.session, status: 'remote_uploading' }))
+      .mockImplementationOnce(() => requestOf({
+        ...api.session,
+        status: 'done',
+        remote_key: 'evidence/timeout.jpg',
+        remote_version_id: 'version-timeout',
+        legal_hold_status: 'none',
+      }))
 
-    await uploadEvidenceFile(options, dependencies)
+    const result = await uploadEvidenceFile(options, dependencies)
 
-    expect(api.complete).toHaveBeenCalledTimes(2)
+    expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.get).toHaveBeenNthCalledWith(1, 'session-1')
+    expect(result).toEqual({
+      sessionId: 'session-1',
+      remoteKey: 'evidence/timeout.jpg',
+      remoteVersionId: 'version-timeout',
+      legalHoldStatus: 'none',
+    })
+    expect(storage.values.size).toBe(0)
+  })
+
+  it('refreshes with GET after a 409 complete conflict, then polls remote_uploading to done', async () => {
+    const { api, storage, dependencies, options } = fixture()
+    api.completeFailures = [Object.assign(new Error('complete conflict'), { statusCode: 409 })]
+    api.get
+      .mockImplementationOnce(() => requestOf({ ...api.session, status: 'remote_uploading' }))
+      .mockImplementationOnce(() => requestOf({
+        ...api.session,
+        status: 'done',
+        remote_key: 'evidence/conflict.jpg',
+        remote_version_id: 'version-conflict',
+        legal_hold_status: 'active',
+      }))
+
+    const result = await uploadEvidenceFile(options, dependencies)
+
+    expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(result.remoteKey).toBe('evidence/conflict.jpg')
+    expect(result.remoteVersionId).toBe('version-conflict')
+    expect(result.legalHoldStatus).toBe('active')
+    expect(storage.values.size).toBe(0)
+  })
+
+  it('keeps the session and throws a recoverable error when GET reports failed after complete times out', async () => {
+    const { api, storage, dependencies, options } = fixture()
+    api.completeFailures = [new Error('request timeout')]
+    api.get.mockImplementationOnce(() => requestOf({
+      ...api.session,
+      status: 'failed',
+      error_message: 'upstream ROS failed',
+    }))
+
+    await expect(uploadEvidenceFile(options, dependencies)).rejects.toThrow('upstream ROS failed')
+    expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(storage.values.size).toBe(1)
+  })
+
+  it('fails directly without GET or replay when complete returns a non-409 4xx', async () => {
+    const { api, storage, dependencies, options } = fixture()
+    api.completeFailures = [Object.assign(new Error('bad complete'), { statusCode: 400 })]
+
+    await expect(uploadEvidenceFile(options, dependencies)).rejects.toThrow('bad complete')
+    expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.get).not.toHaveBeenCalled()
+    expect(storage.values.size).toBe(1)
   })
 
   it('resumes a failed remote session by retrying complete without reuploading chunks', async () => {
@@ -366,6 +435,22 @@ describe('evidenceUpload', () => {
     await expect(uploadEvidenceFile(options, { ...dependencies, pollTimeoutMs: 0 })).rejects.toThrow('远端仍在处理')
 
     expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.uploadChunk).not.toHaveBeenCalled()
+    expect(storage.get(getEvidenceSessionStorageKey(options.projectId, digest(bytes)))).toBeDefined()
+  })
+
+  it('refreshes with GET when lease recovery complete times out instead of replaying complete', async () => {
+    const { bytes, api, storage, dependencies, options } = fixture()
+    persistSession(storage, options, digest(bytes))
+    api.session = sessionOf({ session_id: 'saved-session', status: 'remote_uploading', received_chunks: [0, 1, 2] })
+    api.complete = vi.fn(() => Object.assign(Promise.reject(new Error('request timeout')), { abort: vi.fn() }))
+
+    await expect(uploadEvidenceFile(options, { ...dependencies, pollTimeoutMs: 0 })).rejects.toThrow('远端仍在处理')
+
+    expect(api.complete).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.get).toHaveBeenLastCalledWith('saved-session')
     expect(api.uploadChunk).not.toHaveBeenCalled()
     expect(storage.get(getEvidenceSessionStorageKey(options.projectId, digest(bytes)))).toBeDefined()
   })

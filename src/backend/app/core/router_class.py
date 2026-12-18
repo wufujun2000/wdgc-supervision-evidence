@@ -60,6 +60,25 @@ _SENSITIVE_AUTH_PATHS: tuple[str, ...] = (
 )
 _JWT_REGEX = re.compile(r"eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}")
 _REDACTED = "******"
+_MAX_LOG_BODY_BYTES = 64 * 1024
+
+
+async def _read_bounded_request_body(request: Request) -> bytes | None:
+    """最多读取 64KiB+1 字节；超限立即停止并关闭流，绝不调用无界 request.body()。"""
+    payload = bytearray()
+    stream = request.stream()
+    try:
+        async for chunk in stream:
+            if not chunk:
+                continue
+            payload.extend(chunk[: _MAX_LOG_BODY_BYTES + 1 - len(payload)])
+            if len(payload) > _MAX_LOG_BODY_BYTES:
+                return None
+    finally:
+        aclose = getattr(stream, "aclose", None)
+        if aclose is not None:
+            await aclose()
+    return bytes(payload)
 
 
 def _is_sensitive_key(key: Any, val: Any = None) -> bool:
@@ -139,29 +158,74 @@ class OperationLogRoute(APIRoute):
                 oper_param: dict[str, Any] = {}
                 content_type = request.headers.get("Content-Type", "").lower()
                 is_sensitive_path = any(p in request.url.path for p in _SENSITIVE_AUTH_PATHS)
-                if content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+                stream_consumed = bool(getattr(request, "_stream_consumed", False))
+                cached_body = getattr(request, "_body", None)
+                cached_form = getattr(request, "_form", None)
+
+                def _log_body(payload: bytes) -> None:
+                    if not payload:
+                        return
                     try:
-                        form_data = await request.form()
-                        # 过滤 UploadFile 对象并脱敏凭据字段
-                        oper_param["form"] = {
-                            k: (_REDACTED if _is_sensitive_key(k) else _redact_text(str(v)))
-                            for k, v in form_data.items()
-                            if not hasattr(v, "read")
-                        }
-                    except Exception:
-                        oper_param["form"] = {}
-                else:
-                    payload = await request.body()
-                    if payload:
+                        parsed = json.loads(payload.decode())
+                        if isinstance(parsed, str) and (is_sensitive_path or _JWT_REGEX.search(parsed)):
+                            oper_param["body"] = _REDACTED
+                        else:
+                            oper_param["body"] = _redact_sensitive(parsed)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        raw_text = payload.decode("utf-8", errors="ignore")
+                        oper_param["body"] = _REDACTED if is_sensitive_path else _redact_text(raw_text)
+
+                def _log_form(form_data: Any) -> None:
+                    # 过滤 UploadFile 对象并脱敏凭据字段
+                    oper_param["form"] = {
+                        k: (_REDACTED if _is_sensitive_key(k) else _redact_text(str(v)))
+                        for k, v in form_data.items()
+                        if not hasattr(v, "read")
+                    }
+
+                def _log_stream_metadata(body_state: str) -> None:
+                    oper_param["content_type"] = request.headers.get("Content-Type", "")
+                    oper_param["content_length"] = request.headers.get("Content-Length", "")
+                    oper_param["body"] = body_state
+
+                if content_type.startswith("application/octet-stream"):
+                    # 二进制流可能尚未被路由消费；读取会耗尽流或触发 Stream consumed，只记安全元数据。
+                    _log_stream_metadata("stream consumed" if stream_consumed else "omitted")
+                elif stream_consumed:
+                    # 流已被消费时禁止再 await body()/form()；普通 JSON/form 仅复用框架缓存，否则记录安全元数据。
+                    is_json_content = "application/json" in content_type or content_type.endswith("+json")
+                    if content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")) and cached_form is not None:
+                        _log_form(cached_form)
+                    elif is_json_content and cached_body is not None:
+                        _log_body(cached_body)
+                    else:
+                        _log_stream_metadata("stream consumed")
+                elif content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+                    if cached_form is not None:
+                        _log_form(cached_form)
+                    else:
                         try:
-                            parsed = json.loads(payload.decode())
-                            if isinstance(parsed, str) and (is_sensitive_path or _JWT_REGEX.search(parsed)):
-                                oper_param["body"] = _REDACTED
-                            else:
-                                oper_param["body"] = _redact_sensitive(parsed)
-                        except (json.JSONDecodeError, UnicodeDecodeError):
-                            raw_text = payload.decode("utf-8", errors="ignore")
-                            oper_param["body"] = _REDACTED if is_sensitive_path else _redact_text(raw_text)
+                            _log_form(await request.form())
+                        except Exception:
+                            oper_param["form"] = {}
+                elif cached_body is not None:
+                    _log_body(cached_body)
+                else:
+                    content_length = request.headers.get("Content-Length")
+                    declared_length: int | None = None
+                    if content_length is not None:
+                        try:
+                            declared_length = int(content_length)
+                        except ValueError:
+                            declared_length = None
+                    if declared_length is not None and declared_length > _MAX_LOG_BODY_BYTES:
+                        _log_stream_metadata("omitted")
+                    else:
+                        payload = await _read_bounded_request_body(request)
+                        if payload is None:
+                            _log_stream_metadata("omitted")
+                        else:
+                            _log_body(payload)
 
                 if request.path_params:
                     oper_param["path_params"] = dict(request.path_params)
