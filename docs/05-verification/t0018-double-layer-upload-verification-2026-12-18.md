@@ -29,6 +29,7 @@
 - 证据远端配置固定为 `multipart_part_size=5`、`multipart_concurrency=2`、`multipart_memory_budget=32`；通用 S3 下限未降低。
 - 远端上传前验证 Bucket Versioning 与 ObjectLock；同键同 SHA 可恢复“远端成功、数据库失败”，同键异 SHA 拒绝覆盖；按返回 VersionId 设置 Legal Hold ON。
 - 移动端 `failed` 会话可继续补片或重试完成；网络/5xx 有界退避，409 先刷新服务端状态，取消保留会话，完成后清理本地会话。
+- 真实 Uvicorn 联调曾暴露 init 成功后首片 PUT 偶发“会话不存在”：请求级事务尚未对下一请求可见。init、chunk、abort 现由控制器在返回响应前显式提交，关闭真实 HTTP 下的读旧事务竞态；服务层仍可由调用方管理事务。
 
 ## 4. 本次实跑结果
 
@@ -42,6 +43,7 @@
 | 移动端类型检查 | `vue-tsc --noEmit` | PASS |
 | 移动端 lint | 对新增/修改 TS 文件执行 ESLint | PASS |
 | 微信小程序构建 | `uni build -p mp-weixin` | PASS；仅有现存 Sass/UnoCSS 警告 |
+| 真实 HTTP 联调脚本 | `ROS_E2E_MOCK=1 .../run_ros_e2e.py`：真实 Uvicorn/SQLite/API，仅 Redis、Scheduler、code2session 与 S3 为替身 | 修复后连续 **3 次 20/20 PASS**；6 个客户端分片、3 个 5/5/2MiB S3 parts、Legal Hold 与清理均通过 |
 
 ### 迁移验证边界
 

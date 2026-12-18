@@ -29,6 +29,8 @@ async def init_evidence_upload(
     data: EvidenceUploadInitSchema,
 ) -> JSONResponse:
     result = await EvidenceUploadService(auth, db).create(data)
+    # 真实 HTTP 客户端可在依赖事务结束前立即发送第一片；响应前提交，确保会话对后续请求可见。
+    await db.commit()
     return SuccessResponse(data=result, msg="创建证据上传会话成功")
 
 
@@ -52,6 +54,8 @@ async def put_evidence_chunk(
     chunk_sha256: Annotated[str, Header(alias="X-Chunk-SHA256", pattern=r"^[0-9a-f]{64}$")],
 ) -> JSONResponse:
     result = await EvidenceUploadService(auth, db).put_chunk(session_id, chunk_index, chunk_sha256, request.stream())
+    # 分片登记须在响应前可见，避免紧随其后的 complete 或其他分片读到旧状态。
+    await db.commit()
     return SuccessResponse(data=result, msg="证据分片接收成功")
 
 
@@ -72,4 +76,5 @@ async def abort_evidence_upload(
     session_id: Annotated[str, Path(min_length=1, max_length=64)],
 ) -> JSONResponse:
     result = await EvidenceUploadService(auth, db).abort(session_id)
+    await db.commit()
     return SuccessResponse(data=result, msg="证据上传会话已终止")
