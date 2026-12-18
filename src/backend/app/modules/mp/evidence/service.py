@@ -3,11 +3,13 @@
 import asyncio
 import hashlib
 import os
+import stat
 from collections.abc import AsyncIterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePath
+from typing import BinaryIO
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.enums import RET
@@ -31,6 +33,7 @@ from .schema import EvidenceUploadInitSchema, EvidenceUploadSessionOutSchema
 
 EVIDENCE_TEMP_ROOT = BASE_DIR / "tmp" / "evidence_uploads"
 SESSION_TTL = timedelta(hours=24)
+REMOTE_UPLOAD_LEASE = timedelta(minutes=15)
 _READ_SIZE = 64 * 1024
 _CONTENT_TYPES = {
     ".jpg": {"image/jpeg", "image/jpg"},
@@ -104,16 +107,58 @@ class EvidenceUploadService:
             pass
 
     @staticmethod
+    def _temp_exists(path: str) -> bool:
+        return Path(path).is_file()
+
+    @staticmethod
+    def _ensure_private_directory(path: Path, *, create: bool) -> None:
+        created = False
+        if create:
+            try:
+                path.mkdir(mode=0o700, parents=True)
+            except FileExistsError:
+                pass
+            else:
+                created = True
+        if os.name != "posix":
+            return
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise OSError("证据临时路径不是目录")
+        if created:
+            # mkdir 的 mode 会受 umask 影响，新建后必须显式修正；既有异常目录则直接拒绝。
+            os.chmod(path, 0o700, follow_symlinks=False)
+            info = path.lstat()
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            raise PermissionError("证据临时目录权限必须为 0700")
+
+    @staticmethod
+    def _check_private_file(stream: BinaryIO) -> None:
+        if os.name != "posix":
+            return
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+            raise PermissionError("证据临时文件必须为权限 0600 的普通文件")
+
+    @staticmethod
     def _preallocate(path: Path, file_size: int) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as stream:
+        EvidenceUploadService._ensure_private_directory(path.parent, create=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
+            if os.name == "posix":
+                os.fchmod(stream.fileno(), 0o600)
+            EvidenceUploadService._check_private_file(stream)
             stream.truncate(file_size)
             stream.flush()
             os.fsync(stream.fileno())
 
     @staticmethod
     def _write_at(path: str, offset: int, payload: bytes) -> None:
-        with Path(path).open("r+b", buffering=0) as stream:
+        file_path = Path(path)
+        EvidenceUploadService._ensure_private_directory(file_path.parent, create=False)
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(file_path, flags), "r+b", buffering=0) as stream:
+            EvidenceUploadService._check_private_file(stream)
             stream.seek(offset)
             written = stream.write(payload)
             if written != len(payload):
@@ -123,9 +168,12 @@ class EvidenceUploadService:
     @staticmethod
     def _validate_complete_file(path: str, expected_size: int, expected_sha256: str, ext: str) -> None:
         file_path = Path(path)
-        if file_path.stat().st_size != expected_size:
-            raise EvidenceUploadService._error("聚合文件大小与声明不一致，请重新上传")
-        with file_path.open("rb") as stream:
+        EvidenceUploadService._ensure_private_directory(file_path.parent, create=False)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(file_path, flags), "rb") as stream:
+            EvidenceUploadService._check_private_file(stream)
+            if os.fstat(stream.fileno()).st_size != expected_size:
+                raise EvidenceUploadService._error("聚合文件大小与声明不一致，请重新上传")
             header = stream.read(16)
             if ext in {".jpg", ".jpeg"}:
                 valid = expected_size >= 4 and header.startswith(b"\xff\xd8\xff")
@@ -200,23 +248,39 @@ class EvidenceUploadService:
         await self._ensure_project_member(session.project_id, tenant_id, member_id, user_id)
         return session
 
+    async def _mark_expired(self, session: BizEvidenceUploadSessionModel, message: str = "上传会话已过期") -> None:
+        await asyncio.to_thread(self._unlink, session.temp_path)
+        session.status = "expired"
+        session.error_message = message
+        session.lock_version += 1
+
     async def _cleanup_expired(self, tenant_id: int) -> None:
+        # 范围扫描只读候选；逐行条件更新避免范围 FOR UPDATE 与会话状态迁移形成反向锁顺序。
+        now = self._now()
         sessions = list(
             await self.db.scalars(
                 select(BizEvidenceUploadSessionModel).where(
                     BizEvidenceUploadSessionModel.tenant_id == tenant_id,
                     BizEvidenceUploadSessionModel.status.in_(["uploading", "failed"]),
+                    BizEvidenceUploadSessionModel.expires_at <= now,
                     BizEvidenceUploadSessionModel.is_deleted.is_(False),
                 )
             )
         )
         for item in sessions:
-            if not self._expired(item.expires_at):
-                continue
-            await asyncio.to_thread(self._unlink, item.temp_path)
-            item.status = "aborted"
-            item.error_message = "上传会话已过期"
-            item.lock_version += 1
+            result = await self.db.execute(
+                update(BizEvidenceUploadSessionModel)
+                .where(
+                    BizEvidenceUploadSessionModel.id == item.id,
+                    BizEvidenceUploadSessionModel.lock_version == item.lock_version,
+                    BizEvidenceUploadSessionModel.status.in_(["uploading", "failed"]),
+                    BizEvidenceUploadSessionModel.expires_at <= now,
+                )
+                .values(status="expired", error_message="上传会话已过期", lock_version=item.lock_version + 1)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 1:
+                await asyncio.to_thread(self._unlink, item.temp_path)
 
     async def create(self, data: EvidenceUploadInitSchema) -> EvidenceUploadSessionOutSchema:
         tenant_id, user_id = await self._identity_for_project(data.project_id)
@@ -266,7 +330,18 @@ class EvidenceUploadService:
         return await self._out(session)
 
     async def get(self, session_id: str) -> EvidenceUploadSessionOutSchema:
-        return await self._out(await self._get(session_id))
+        # 行锁防止过期写与 complete 的最终化认领在临界时间互相覆盖。
+        session = await self._get(session_id, lock=True)
+        if session.status in {"uploading", "failed"}:
+            expired = self._expired(session.expires_at)
+            temp_exists = await asyncio.to_thread(self._temp_exists, session.temp_path)
+            if expired or not temp_exists:
+                message = "上传会话已过期" if expired else "聚合临时文件不可用，请重新创建上传会话"
+                await self._mark_expired(session, message)
+                result = await self._out(session)
+                await self.db.commit()
+                return result
+        return await self._out(session)
 
     async def put_chunk(
         self,
@@ -279,7 +354,13 @@ class EvidenceUploadService:
         if session.status not in {"uploading", "failed"}:
             raise self._error("当前会话状态禁止写入分片", RET.CONFLICT)
         if self._expired(session.expires_at):
+            await self._mark_expired(session)
+            await self.db.commit()
             raise self._error("上传会话已过期", RET.CONFLICT)
+        if not await asyncio.to_thread(self._temp_exists, session.temp_path):
+            await self._mark_expired(session, "聚合临时文件不可用，请重新创建上传会话")
+            await self.db.commit()
+            raise self._error("聚合临时文件不可用，请重新创建上传会话", RET.CONFLICT)
         if chunk_index < 0 or chunk_index >= session.total_chunks:
             raise self._error("分片序号超出范围")
         offset = chunk_index * session.chunk_size
@@ -335,12 +416,23 @@ class EvidenceUploadService:
         session = await self._get(session_id, lock=True)
         if session.status == "done":
             return await self._out(session)
-        if session.status == "remote_uploading":
-            raise self._error("证据正在远端上传，请勿重复最终化", RET.CONFLICT)
-        if session.status != "uploading" and session.status != "failed":
+        started_at = self._now()
+        lease_cutoff = started_at - REMOTE_UPLOAD_LEASE
+        initial_status = session.status
+        if initial_status == "remote_uploading":
+            if session.remote_started_at is not None and not self._expired(session.remote_started_at + REMOTE_UPLOAD_LEASE):
+                raise self._error("证据正在远端上传，请勿重复最终化", RET.CONFLICT)
+        elif initial_status not in {"uploading", "failed"}:
             raise self._error("当前会话状态不可最终化", RET.CONFLICT)
-        if self._expired(session.expires_at):
-            raise self._error("上传会话已过期", RET.CONFLICT)
+        if initial_status in {"uploading", "failed"}:
+            if self._expired(session.expires_at):
+                await self._mark_expired(session)
+                await self.db.commit()
+                raise self._error("上传会话已过期", RET.CONFLICT)
+            if not await asyncio.to_thread(self._temp_exists, session.temp_path):
+                await self._mark_expired(session, "聚合临时文件不可用，请重新创建上传会话")
+                await self.db.commit()
+                raise self._error("聚合临时文件不可用，请重新创建上传会话", RET.CONFLICT)
 
         received = await self.db.scalar(
             select(func.count(BizEvidenceUploadChunkModel.id)).where(
@@ -350,23 +442,41 @@ class EvidenceUploadService:
         )
         if received != session.total_chunks:
             raise self._error(f"证据分片不完整：已收到 {received or 0}/{session.total_chunks}", RET.CONFLICT)
-        await asyncio.to_thread(
-            self._validate_complete_file,
-            session.temp_path,
-            session.file_size,
-            session.sha256,
-            session.normalized_ext,
-        )
+        if initial_status != "remote_uploading":
+            await asyncio.to_thread(
+                self._validate_complete_file,
+                session.temp_path,
+                session.file_size,
+                session.sha256,
+                session.normalized_ext,
+            )
 
         expected_version = session.lock_version
+        finalization_token = uuid4_str()
+        claimable = or_(
+            BizEvidenceUploadSessionModel.status.in_(["uploading", "failed"]),
+            and_(
+                BizEvidenceUploadSessionModel.status == "remote_uploading",
+                or_(
+                    BizEvidenceUploadSessionModel.remote_started_at.is_(None),
+                    BizEvidenceUploadSessionModel.remote_started_at <= lease_cutoff,
+                ),
+            ),
+        )
         result = await self.db.execute(
             update(BizEvidenceUploadSessionModel)
             .where(
                 BizEvidenceUploadSessionModel.id == session.id,
                 BizEvidenceUploadSessionModel.lock_version == expected_version,
-                BizEvidenceUploadSessionModel.status.in_(["uploading", "failed"]),
+                claimable,
             )
-            .values(status="remote_uploading", error_message=None, lock_version=expected_version + 1)
+            .values(
+                status="remote_uploading",
+                error_message=None,
+                remote_started_at=started_at,
+                finalization_token=finalization_token,
+                lock_version=expected_version + 1,
+            )
             .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
@@ -375,15 +485,16 @@ class EvidenceUploadService:
             if current.status == "done":
                 return await self._out(current)
             raise self._error("证据最终化状态已变化，请查询后重试", RET.CONFLICT)
-        # 远端 IO 前提交状态，避免长事务；条件更新防止并发重复上传。
-        # db_getter 的 session.begin() 上下文在显式 commit 后不可继续执行 SQL，
-        # 因此远端阶段和 DONE 落库使用独立短会话，请求会话只承担进入 remote_uploading 的原子条件更新。
+        # 每次最终化先原子认领唯一令牌并提交租约，远端 IO 不持有数据库事务。
+        # 后续 DONE/failed 均以 remote_uploading + token 为条件，旧请求不能覆盖新认领的结果。
         await self.db.commit()
         self.db.expire_all()
 
         async with async_db_session() as remote_db:
             remote_service = EvidenceUploadService(self.auth, remote_db)
             remote_session = await remote_service._get(session_id)
+            if remote_session.finalization_token != finalization_token:
+                raise self._error("证据最终化租约已被重新认领，请查询后重试", RET.CONFLICT)
             try:
                 source = await StorageNodeService(self.auth, remote_db).get_active_source(remote_session.storage_node_id)
                 if StorageProtocol(source.protocol) is not StorageProtocol.S3:
@@ -405,20 +516,49 @@ class EvidenceUploadService:
                     await adapter.close()
             except Exception as exc:
                 logger.exception(f"证据远端固化失败: session={remote_session.uuid}")
-                remote_session.status = "failed"
-                remote_session.error_message = "证据远端固化失败，请重试"
-                remote_session.lock_version += 1
-                await remote_db.commit()
+                failed = await remote_db.execute(
+                    update(BizEvidenceUploadSessionModel)
+                    .where(
+                        BizEvidenceUploadSessionModel.id == remote_session.id,
+                        BizEvidenceUploadSessionModel.status == "remote_uploading",
+                        BizEvidenceUploadSessionModel.finalization_token == finalization_token,
+                    )
+                    .values(
+                        status="failed",
+                        error_message="证据远端固化失败，请重试",
+                        lock_version=remote_session.lock_version + 1,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if failed.rowcount == 1:
+                    await remote_db.commit()
+                else:
+                    await remote_db.rollback()
                 raise self._error("证据远端固化失败，请重试") from exc
 
             temp_path = remote_session.temp_path
-            remote_session.status = "done"
-            remote_session.remote_key = remote_key
-            remote_session.remote_version_id = version_id
-            remote_session.legal_hold_status = "on"
-            remote_session.error_message = None
-            remote_session.lock_version += 1
+            done = await remote_db.execute(
+                update(BizEvidenceUploadSessionModel)
+                .where(
+                    BizEvidenceUploadSessionModel.id == remote_session.id,
+                    BizEvidenceUploadSessionModel.status == "remote_uploading",
+                    BizEvidenceUploadSessionModel.finalization_token == finalization_token,
+                )
+                .values(
+                    status="done",
+                    remote_key=remote_key,
+                    remote_version_id=version_id,
+                    legal_hold_status="on",
+                    error_message=None,
+                    lock_version=remote_session.lock_version + 1,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if done.rowcount != 1:
+                await remote_db.rollback()
+                raise self._error("证据最终化租约已失效，禁止覆盖新结果", RET.CONFLICT)
             await remote_db.commit()
+            await remote_db.refresh(remote_session)
             result = await remote_service._out(remote_session)
 
         await asyncio.to_thread(self._unlink, temp_path)

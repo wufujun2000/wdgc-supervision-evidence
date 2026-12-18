@@ -30,26 +30,35 @@
 - 远端上传前验证 Bucket Versioning 与 ObjectLock；同键同 SHA 可恢复“远端成功、数据库失败”，同键异 SHA 拒绝覆盖；按返回 VersionId 设置 Legal Hold ON。
 - 移动端 `failed` 会话可继续补片或重试完成；网络/5xx 有界退避，409 先刷新服务端状态，取消保留会话，完成后清理本地会话。
 - 真实 Uvicorn 联调曾暴露 init 成功后首片 PUT 偶发“会话不存在”：请求级事务尚未对下一请求可见。init、chunk、abort 现由控制器在返回响应前显式提交，关闭真实 HTTP 下的读旧事务竞态；服务层仍可由调用方管理事务。
+- 过期会话统一转为 `expired`，客户端自动重建；POSIX 聚合目录/文件分别为 `0700`/`0600`。远端最终化使用 15 分钟租约和唯一 token，DONE 提交失败或陈旧 `remote_uploading` 可按同键 SHA 恢复，旧 token 不得覆盖新结果；移动端轮询超时后触发一次恢复，409 仅刷新并停止。
+- 原 `d6e7f8a9b0c1` 保持不变，独立 `e7f8a9b0c1d2` 为已执行过原迁移的数据库补齐租约字段。聚合临时目录的持久卷与多副本约束已写入架构文档。
 
 ## 4. 本次实跑结果
 
 | 验证 | 命令/范围 | 结果 |
 | :--- | :--- | :---: |
-| 后端行为与回归 | `pytest tests/test_evidence_upload.py tests/test_s3_evidence_upload.py tests/test_s3_adapter_paths.py tests/test_migrations.py` | **22 passed** |
+| 后端行为与回归 | `pytest tests/test_evidence_upload.py tests/test_s3_evidence_upload.py tests/test_s3_adapter_paths.py tests/test_migrations.py` | **27 passed** |
 | 后端静态检查 | 对新增/修改后端文件执行 `ruff check --no-fix` | PASS |
-| Alembic 单头 | `.venv/bin/alembic heads` | `d6e7f8a9b0c1 (head)` |
-| 新迁移往返 | 父版本基线表 → `upgrade head` → `downgrade c5d6e7f8a9b0` → `upgrade head`，独立 SQLite 文件 | PASS |
-| 移动端单元测试 | `vitest run`，2 个测试文件 | **16 passed** |
+| Alembic 单头 | `.venv/bin/alembic heads` | `e7f8a9b0c1d2 (head)` |
+| 新迁移往返 | 已执行 `d6e7f8a9b0c1` 的独立 SQLite → `upgrade head` → `downgrade d6e7f8a9b0c1` → `upgrade head` | PASS；验证旧库补列路径，不是仅 `create_all` |
+| 移动端单元测试 | `vitest run`，2 个测试文件 | **19 passed** |
 | 移动端类型检查 | `vue-tsc --noEmit` | PASS |
 | 移动端 lint | 对新增/修改 TS 文件执行 ESLint | PASS |
 | 微信小程序构建 | `uni build -p mp-weixin` | PASS；仅有现存 Sass/UnoCSS 警告 |
-| 真实 HTTP 联调脚本 | `ROS_E2E_MOCK=1 .../run_ros_e2e.py`：真实 Uvicorn/SQLite/API，仅 Redis、Scheduler、code2session 与 S3 为替身 | 修复后连续 **3 次 20/20 PASS**；6 个客户端分片、3 个 5/5/2MiB S3 parts、Legal Hold 与清理均通过 |
+| 真实 HTTP 联调脚本 | `ROS_E2E_MOCK=1 .../run_ros_e2e.py`：真实 Uvicorn/SQLite/API，仅 Redis、Scheduler、code2session 与 S3 为替身 | 竞态修复后连续 **3 次 20/20 PASS**；最终加固复跑 **20/20 PASS**；6 个客户端分片、3 个 5/5/2MiB S3 parts、Legal Hold 与清理均通过 |
 
 ### 迁移验证边界
 
 直接从空库执行全部历史迁移时，既有 `2026_10_22_2240_e082c18b2f01.py` 在 `example_demo` 上抛出 `NoSuchTableError`。该问题早于本变更且不在本次范围内；新迁移采用上述父版本基线进行隔离往返验证，未修改旧迁移。
 
-## 5. 未覆盖项
+## 5. 内部自审闭环
+
+- 首轮：`internal-reviews/TR-20261218-t0018-double-layer-upload.md`，`Needs Rework`。
+- 第二轮：`internal-reviews/TR-20261218-t0018-double-layer-upload-2.md`，发现移动端未触发租约恢复，继续返修。
+- 第三轮：`internal-reviews/TR-20261218-t0018-double-layer-upload-3.md`，裁定 **`Ready with Minor Comments`**，无 P0/P1。
+- 随后已更新文档计数、提交独立迁移及其真实 upgrade/downgrade 证据、补齐 put/complete 临时文件缺失直接测试，并将范围 `FOR UPDATE` 清理改为逐行条件更新。剩余非阻断项：客户端不再回访的 `remote_uploading` 会话尚无自动临时文件回收任务，需在后续运维清理机制中处理。
+
+## 6. 未覆盖项
 
 1. 微信真机 `FileSystemManager.readFile(position/length)`、raw ArrayBuffer 请求和真实后端联调。
 2. 真实 MySQL 迁移与并发行为。
