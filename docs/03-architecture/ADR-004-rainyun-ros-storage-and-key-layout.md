@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | :--- | :--- |
-| 状态 | **Accepted（一期选型已拍板；长期保留官方确认列为上线门禁）** |
+| 状态 | **Accepted（一期选型已拍板；桶级应用密钥权限收敛与长期保留等官方确认列为上线门禁）** |
 | 决策日期 | 2026-12-18 |
 | 决策人 | 项目负责人 |
 | 技术承接 | T-0018；双层分片独立评审 T-0024；后续工程项挂载 T-0015 DoD 第 29 条 |
@@ -49,6 +49,7 @@
 ### 2.5 凭证与高权治理
 
 - 日常应用只使用**桶级最小权限密钥**；实例级密钥可访问实例下全部 Bucket，作为负责人保管的 break-glass 管理凭证，禁止写入应用配置、仓库或普通运维脚本。
+- **当前测试桶级密钥也能 Legal Hold OFF 并删除版本，不能原样作为生产应用密钥。** 上线前必须由雨云确认 S3 Policy 能否让日常上传密钥保持上传、读取、设锁能力，同时禁止显式 OFF、指定版本删除、COMPLIANCE 绕过及缩短 Retention；若无法可靠区分 ON/OFF 权限，则日常上传服务不得持有锁管理密钥，须由独立受控锁管理服务依据固化／竣工状态机执行 ON/OFF，竣工解锁还需满足项目状态与审批条件。
 - “锁定期间直接删除被拒绝”与“管理密钥显式解除 Legal Hold”是两个不同问题。后者若存在，属于高权管理操作，必须隔离凭证、显式授权并记录审计，不能描述成对象锁被静默绕过。
 - 实例级高权实测已完成：指定版本直接删除、COMPLIANCE 绕过删除与缩短 Retention 均被 `AccessDenied` 阻断；**实例级密钥可显式 Legal Hold OFF**，因此必须执行上述 break-glass 隔离与审计，不得宣称实例级密钥无法解锁。证据见 [`t0018-rainyun-ros-instance-privilege-verification-2026-12-19.md`](../05-verification/t0018-rainyun-ros-instance-privilege-verification-2026-12-19.md)。
 
@@ -66,9 +67,11 @@
 | 基础 S3、Versioning、Object Lock、Legal Hold、短期 COMPLIANCE | `docs/05-verification/t0018-rainyun-ros-object-lock-verification-2026-12-18.md`：真实 ROS 实测通过，测试锁与版本已清理 |
 | 双层分片真实 ROS 链路 | `docs/05-verification/t0018-real-ros-e2e-verification-2026-12-18.md`：真实 FastAPI／SQLite／ROS **20/20 PASS**，ROS 分片 5MiB／5MiB／2MiB |
 | T-0024 独立评审 | `docs/01-review-reports/E-review-t0018-double-layer-upload-recheck-2026-12-18.md`：`Approve with Minor Comments`，最终合入 `main` |
-| 成本 | 本 ADR §2.6 所引公开原价分档模型；实例实时套餐／用量快照只用于复核，不改写公式 |
-| 实例级高权边界 | **已闭环**：直接防删与 COMPLIANCE 防绕过通过，实例级显式 Legal Hold OFF 的治理边界已明确；见本 ADR §2.5 所引实测报告 |
-| **3 年／5 年长期支持** | 上线前必须附雨云官方文档或工单书面确认；不创建真实长期测试锁 |
+| 成本 | 本 ADR §2.6 所引公开原价分档模型；额外主站快照请求返回 HTTP 403，未获取真实快照，不作为本模型依据 |
+| 实例级高权边界 | **实例级实测已完成**：直接防删与 COMPLIANCE 防绕过通过，实例级显式 Legal Hold OFF 的治理边界已明确；见本 ADR §2.5 所引实测报告 |
+| **桶级应用密钥权限收敛** | **上线门禁**：当前测试桶级密钥也能 OFF／删除，须按 §2.5 取得官方策略确认或落地独立受控锁管理服务；未闭环前不得将现有测试密钥用于生产，也不得关闭 T-0018 |
+| **3 年／5 年与 Legal Hold 无限期** | **关单门禁**：须附带编号的雨云官方文档或工单书面确认；不创建真实长期测试锁 |
+| **附加费用与套餐容量单位** | **关单门禁**：须确认 Object Lock／Versioning／请求是否另收费，以及 1T 按 1000GB 或 1024GiB 计费；未取得带编号官方回复前不得关闭 T-0018 |
 
 ## 4. 对 ADR-002 与 RULE-03 的增订
 
