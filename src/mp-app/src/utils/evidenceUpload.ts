@@ -10,7 +10,7 @@ import { Storage } from '@/utils/storage'
 export const EVIDENCE_CHUNK_SIZE_BYTES = 2 * 1024 * 1024
 
 const DEFAULT_MAX_RETRIES = 3
-const DEFAULT_RETRY_DELAY_MS = 250
+const DEFAULT_RETRY_DELAY_MS = 1_000
 const DEFAULT_POLL_INTERVAL_MS = 1_000
 const DEFAULT_POLL_TIMEOUT_MS = 60_000
 const SESSION_KEY_PREFIX = 'evidence-multipart-v1'
@@ -418,8 +418,21 @@ async function executeEvidenceUpload(
     }
   }
 
+  if (currentSession().status === 'remote_uploading') {
+    // 轮询超时后主动触发一次服务端租约恢复；409 表示原最终化仍在处理，不能盲目重复调用。
+    try {
+      applySession(await api.complete(sessionId))
+    }
+    catch (error) {
+      if (httpStatus(error) !== 409)
+        throw error
+      applySession(await api.get(sessionId))
+    }
+  }
+  if (currentSession().status === 'failed')
+    throw new Error(`证据上传失败：${session.error_message || '服务端已标记 failed'}；会话已保留，可重试完成`)
   if (currentSession().status !== 'done')
-    throw new Error(`等待证据远端合并超时；会话 ${sessionId} 已保留，可继续恢复`)
+    throw new Error(`证据远端仍在处理；会话 ${sessionId} 已保留，可稍后重试`)
   storage.remove(storageKey)
   return toUploadResult(session)
 }
