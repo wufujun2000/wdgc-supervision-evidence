@@ -62,7 +62,7 @@
 
 1. 微信真机 `FileSystemManager.readFile(position/length)`、raw ArrayBuffer 请求和真实后端联调。
 2. 真实 MySQL 迁移与并发行为。
-3. 使用真实 ROS 凭据执行完整“手机分片 → 后端聚合 → 5MiB Multipart → Legal Hold”链路。
+3. 真实“后端 API 分片 → 私有聚合 → 5MiB Multipart → VersionId + Legal Hold”已于后续提交 `6ba28ac04b` 对应工作区完成 **20/20 PASS**，见 [`t0018-real-ros-e2e-verification-2026-12-18.md`](./t0018-real-ros-e2e-verification-2026-12-18.md)；微信物理设备到后端的真实链路仍待真机验收。
 4. 真实 3 年／5 年留存、实例级高权绕过、实际账单和阿里云对照。
 
-因此，**2MiB 兼容问题已经完成工程实现和本地验证，但 T-0018 最终选型与真机/云端验收仍未完成。**
+因此，**2MiB 兼容问题已完成工程实现、本地验证及真实 ROS 后端链路联调；T-0018 最终选型与微信真机验收仍未完成。**
