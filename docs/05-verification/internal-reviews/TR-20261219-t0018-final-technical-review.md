@@ -1,8 +1,8 @@
 # 提审前技术自审报告（TR-20261219-t0018-final-technical-review）
 
-> **权威边界声明**：本报告为**技术团队内部提审前自检报告**，仅用于技术侧闭环收敛；**不能替代** `docs/01-review-reports/` 中的第三方专家独立评审与放行裁定。  
+> **权威边界声明**：本报告为**技术团队内部提审前自检报告**，仅用于技术侧闭环收敛；**不能替代** `docs/01-review-reports/` 中的第三方专家独立评审与放行裁定。
 > **审查基准**：分支 `feat/t0018-storage-selection-closure`／提交 `2d0060f29eca6fdbea093c46e7f3c679caa24209`（对比基线 `origin/main` ＝ `8c68dc0f`，领先 3 个提交、落后 0 个：`623abf1` → `d0ebb95` → `2d0060f`）｜**协同仓基线水位**：`f1fde26`（2026-12-18 `[技术] 完成 T-0024 合入与 Zero-Drop 挂载`，工作区洁净）
-> **审查范围**：相对 `origin/main` 共 13 个文件（+354／−21）。文档 7 个：ADR-004（新增）、ADR-002 增订、前次内审 `TR-20261218-t0018-adr004-cost.md`、公开成本模型、实例级高权实测报告（新增）、对象锁实测报告 §9 增补、契约生成物；SSOT／生成器／测试 6 个：`scripts/generate_prd_ch6_contract.py`、`src/backend/evidence_contract/{dictionaries,fields,naming,schemas}.py`、`src/backend/tests/test_prd_contract_generator.py`。未涉及迁移、`src/backend/app`、三端前端、`vendor/`、协同仓与 `product/`。其中相对前次内审基准 `623abf1` 的增量涉及 9 个文件（+202／−13）。  
+> **审查范围**：相对 `origin/main` 共 13 个文件（+354／−21）。文档 7 个：ADR-004（新增）、ADR-002 增订、前次内审 `TR-20261218-t0018-adr004-cost.md`、公开成本模型、实例级高权实测报告（新增）、对象锁实测报告 §9 增补、契约生成物；SSOT／生成器／测试 6 个：`scripts/generate_prd_ch6_contract.py`、`src/backend/evidence_contract/{dictionaries,fields,naming,schemas}.py`、`src/backend/tests/test_prd_contract_generator.py`。未涉及迁移、`src/backend/app`、三端前端、`vendor/`、协同仓与 `product/`。其中相对前次内审基准 `623abf1` 的增量涉及 9 个文件（+202／−13）。
 > **证据边界**：本会话为独立干净会话，未参与本批次编写。本次**已读取**真实结果文件 `tmp/t0018-ros/high-privilege-result.json`（`mock=false`，SHA256 `925013989338328e70108af5a767ac3cb15c139cc31ddb4d4e07ba3c02b86020`）并与新增实测报告逐项对照；未持有、未读取任何云端凭证，未调用真实雨云 ROS／API，未执行 `tmp/t0018-ros/` 下任何脚本。其余结论均来自本次真实 `git diff`、源码与协同仓只读比对、官方公开价格页阅读及 §4 列出的实跑命令。
 
 ## 1. 总体裁定与门禁结果
