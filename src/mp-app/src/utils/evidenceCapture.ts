@@ -5,9 +5,14 @@
  * 1. 严禁从手机本地相册选图/选视频上传（所有拍照/录像固定 sourceType: ['camera']）。
  * 2. 微信小程序 wx.chooseMedia / uni.chooseMedia API 单段录像官方硬上限为 60s；
  *    一期推荐建议单段 15~30s（上限锁 60s）以控制文件体积并保障弱网稳定上传。
- * 3. >5MB 视频启用分片上传阈值（CHUNK_UPLOAD_THRESHOLD_BYTES），配合后端后续分片/直传接口；
- *    当前开发底座 Nginx /api/ 已调宽 client_max_body_size=100m，单次直传上限预留 50MB。
+ * 3. >5MB 阈值仅用于弱网展示提示；所有证据（包括 <=5MB）均通过 evidenceUpload
+ *    调用 /api/v1/mp/evidence/multipart，客户端不直连 S3，也不走其他小文件接口。
+ * 4. 上传入口：uploadCapturedEvidence(projectId, capturedFile)。当前仅支持 MP-WEIXIN；
+ *    真机 readFile 分片读取与 raw ArrayBuffer 请求仍需实机验证。
  */
+
+import type { EvidenceUploadOptions, EvidenceUploadTask } from './evidenceUpload'
+import { EVIDENCE_CHUNK_SIZE_BYTES, uploadEvidenceFile } from './evidenceUpload'
 
 export const EVIDENCE_CAPTURE_LIMITS = {
   /** 允许的唯一采集来源：禁止 'album' */
@@ -24,8 +29,8 @@ export const EVIDENCE_CAPTURE_LIMITS = {
   MAX_VIDEO_UPLOAD_BYTES: 50 * 1024 * 1024,
   /** 启用弱网分片上传体积阈值（5MB） */
   CHUNK_UPLOAD_THRESHOLD_BYTES: 5 * 1024 * 1024,
-  /** 建议分片大小（2MB） */
-  CHUNK_SIZE_BYTES: 2 * 1024 * 1024,
+  /** 证据固定分片大小（2MiB） */
+  CHUNK_SIZE_BYTES: EVIDENCE_CHUNK_SIZE_BYTES,
 } as const
 
 export interface CapturedPhotoItem {
@@ -39,6 +44,20 @@ export interface CapturedVideoResult {
   duration: number
   compressed: boolean
   shouldChunkUpload: boolean
+}
+
+/** 实拍结果统一走证据分片接口；5MiB 阈值只用于展示提示，不切换上传通道。 */
+export function uploadCapturedEvidence(
+  projectId: number,
+  file: CapturedPhotoItem | CapturedVideoResult,
+  options: Pick<EvidenceUploadOptions, 'onProgress'> = {},
+): EvidenceUploadTask {
+  return uploadEvidenceFile({
+    projectId,
+    filePath: file.tempFilePath,
+    fileSize: file.size,
+    onProgress: options.onProgress,
+  })
 }
 
 export function clampVideoDuration(durationSec?: number): number {
@@ -71,11 +90,11 @@ export function capturePhotoFromCamera(count = 1): Promise<CapturedPhotoItem[]> 
         sizeType: ['compressed'],
         camera: 'back',
         success: (res) => {
-          const items = (res.tempFiles ?? []).map((item) => ({
+          const items = (res.tempFiles ?? []).map(item => ({
             tempFilePath: item.tempFilePath,
             size: item.size ?? 0,
           }))
-          const oversized = items.find((i) => i.size > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES)
+          const oversized = items.find(i => i.size > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES)
           if (oversized) {
             reject(new Error(`单张照片超过 ${EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES / 1024 / 1024}MB 上限`))
             return
@@ -98,7 +117,7 @@ export function capturePhotoFromCamera(count = 1): Promise<CapturedPhotoItem[]> 
           tempFilePath,
           size: Number((files[idx] as { size?: number } | undefined)?.size ?? 0),
         }))
-        const oversized = items.find((i) => i.size > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES)
+        const oversized = items.find(i => i.size > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES)
         if (oversized) {
           reject(new Error(`单张照片超过 ${EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES / 1024 / 1024}MB 上限`))
           return

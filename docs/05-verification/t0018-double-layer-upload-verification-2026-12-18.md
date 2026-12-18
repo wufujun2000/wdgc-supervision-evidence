@@ -1,0 +1,57 @@
+# T-0018 双层分片上传工程验证报告（2026-12-18）
+
+> **范围**：客户端严格 2MiB 分片断点续传 → 后端私有临时文件聚合与校验 → 服务端 5MiB S3 Multipart → VersionId + Legal Hold ON。本文只证明本地代码、假 S3、SQLite 与构建验证，不把真实微信设备或真实 ROS 联调写成已通过。
+
+## 1. 交付边界
+
+- 后端新增 `/api/v1/mp/evidence/multipart` 专用链路，全部路由使用 `require_mp_channel`，并校验租户、项目任命、会话所有权和只读上下文。
+- 客户端新增可复用 API 与上传执行器，并接入 `uploadCapturedEvidence`；未虚构不存在的 B3 项目选择或证据提交页面。
+- 通用 `S3StorageAdapter._sync_upload` 返回契约未改变；新增证据专用保护上传方法。
+- 节点提交、项目竣工 Retention 转交、销毁审批属于独立业务链路，不在本次改动中冒充完成。
+
+## 2. API 与持久化
+
+| 接口 | 行为 |
+| :--- | :--- |
+| `POST /init` | 校验项目成员、文件类型/大小/ContentType，选择并绑定默认 S3 节点，创建 2MiB 分片会话与私有临时文件 |
+| `GET /{session_id}` | 返回公开会话状态和已持久化的 0-based 分片序号，不泄露临时路径、节点 ID 或凭证 |
+| `PUT /{session_id}/chunks/{chunk_index}` | 原始字节 + `X-Chunk-SHA256`；支持乱序、幂等重试、冲突拒绝、偏移写入与 fsync |
+| `POST /{session_id}/complete` | 缺片拒绝，完整 SHA256 与文件签名校验，条件状态机防并发重复，失败可重试 |
+| `DELETE /{session_id}` | 终止未完成会话并清理临时文件；不得删除已固化对象 |
+
+新增 `biz_evidence_upload_session` 与 `biz_evidence_upload_chunk`。分片表以 `(session_id, chunk_index)` 唯一约束保证同序号幂等；会话持久化存储节点、文件摘要、状态、过期时间、远端键、VersionId、Legal Hold 和乐观锁版本。
+
+## 3. 双层分片行为
+
+- 客户端非末片严格 2MiB，末片按文件大小计算；先流式计算完整 SHA256，再逐片计算分片 SHA256。
+- 断点恢复以服务端 `received_chunks` 为准，只补缺失片；本地记录只用于找回会话，不能替代服务端事实。
+- 后端临时文件位于私有 `BASE_DIR/tmp/evidence_uploads`，按偏移写入，完整文件校验通过后才允许远端上传。
+- 证据远端配置固定为 `multipart_part_size=5`、`multipart_concurrency=2`、`multipart_memory_budget=32`；通用 S3 下限未降低。
+- 远端上传前验证 Bucket Versioning 与 ObjectLock；同键同 SHA 可恢复“远端成功、数据库失败”，同键异 SHA 拒绝覆盖；按返回 VersionId 设置 Legal Hold ON。
+- 移动端 `failed` 会话可继续补片或重试完成；网络/5xx 有界退避，409 先刷新服务端状态，取消保留会话，完成后清理本地会话。
+
+## 4. 本次实跑结果
+
+| 验证 | 命令/范围 | 结果 |
+| :--- | :--- | :---: |
+| 后端行为与回归 | `pytest tests/test_evidence_upload.py tests/test_s3_evidence_upload.py tests/test_s3_adapter_paths.py tests/test_migrations.py` | **22 passed** |
+| 后端静态检查 | 对新增/修改后端文件执行 `ruff check --no-fix` | PASS |
+| Alembic 单头 | `.venv/bin/alembic heads` | `d6e7f8a9b0c1 (head)` |
+| 新迁移往返 | 父版本基线表 → `upgrade head` → `downgrade c5d6e7f8a9b0` → `upgrade head`，独立 SQLite 文件 | PASS |
+| 移动端单元测试 | `vitest run`，2 个测试文件 | **16 passed** |
+| 移动端类型检查 | `vue-tsc --noEmit` | PASS |
+| 移动端 lint | 对新增/修改 TS 文件执行 ESLint | PASS |
+| 微信小程序构建 | `uni build -p mp-weixin` | PASS；仅有现存 Sass/UnoCSS 警告 |
+
+### 迁移验证边界
+
+直接从空库执行全部历史迁移时，既有 `2026_10_22_2240_e082c18b2f01.py` 在 `example_demo` 上抛出 `NoSuchTableError`。该问题早于本变更且不在本次范围内；新迁移采用上述父版本基线进行隔离往返验证，未修改旧迁移。
+
+## 5. 未覆盖项
+
+1. 微信真机 `FileSystemManager.readFile(position/length)`、raw ArrayBuffer 请求和真实后端联调。
+2. 真实 MySQL 迁移与并发行为。
+3. 使用真实 ROS 凭据执行完整“手机分片 → 后端聚合 → 5MiB Multipart → Legal Hold”链路。
+4. 真实 3 年／5 年留存、实例级高权绕过、实际账单和阿里云对照。
+
+因此，**2MiB 兼容问题已经完成工程实现和本地验证，但 T-0018 最终选型与真机/云端验收仍未完成。**

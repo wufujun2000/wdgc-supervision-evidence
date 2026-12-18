@@ -7,7 +7,9 @@ export {}
 declare global {
   const CommonUtil: typeof import('./utils/common')['CommonUtil']
   const EVIDENCE_CAPTURE_LIMITS: typeof import('./utils/evidenceCapture')['EVIDENCE_CAPTURE_LIMITS']
+  const EVIDENCE_CHUNK_SIZE_BYTES: typeof import('./utils/evidenceUpload')['EVIDENCE_CHUNK_SIZE_BYTES']
   const EffectScope: typeof import('vue')['EffectScope']
+  const EvidenceUploadCancelledError: typeof import('./utils/evidenceUpload')['EvidenceUploadCancelledError']
   const Storage: typeof import('./utils/storage')['Storage']
   const TEMPLATE_IDS: typeof import('./composables/useSubscribeMessage')['TEMPLATE_IDS']
   const acceptHMRUpdate: typeof import('pinia')['acceptHMRUpdate']
@@ -34,6 +36,7 @@ declare global {
   const createSharedComposable: typeof import('@vueuse/core')['createSharedComposable']
   const createTemplatePromise: typeof import('@vueuse/core')['createTemplatePromise']
   const createUnrefFn: typeof import('@vueuse/core')['createUnrefFn']
+  const createWeixinEvidenceFileReader: typeof import('./utils/evidenceUpload')['createWeixinEvidenceFileReader']
   const customRef: typeof import('vue')['customRef']
   const debouncedRef: typeof import('@vueuse/core')['debouncedRef']
   const debouncedWatch: typeof import('@vueuse/core')['debouncedWatch']
@@ -47,6 +50,8 @@ declare global {
   const getCurrentInstance: typeof import('vue')['getCurrentInstance']
   const getCurrentPath: typeof import('./utils/index')['getCurrentPath']
   const getCurrentScope: typeof import('vue')['getCurrentScope']
+  const getEvidenceFileMetadata: typeof import('./utils/evidenceUpload')['getEvidenceFileMetadata']
+  const getEvidenceSessionStorageKey: typeof import('./utils/evidenceUpload')['getEvidenceSessionStorageKey']
   const getSystemTheme: typeof import('./utils/systemTheme')['getSystemTheme']
   const h: typeof import('vue')['h']
   const ignorableWatch: typeof import('@vueuse/core')['ignorableWatch']
@@ -156,6 +161,8 @@ declare global {
   const unref: typeof import('vue')['unref']
   const unrefElement: typeof import('@vueuse/core')['unrefElement']
   const until: typeof import('@vueuse/core')['until']
+  const uploadCapturedEvidence: typeof import('./utils/evidenceCapture')['uploadCapturedEvidence']
+  const uploadEvidenceFile: typeof import('./utils/evidenceUpload')['uploadEvidenceFile']
   const useActiveElement: typeof import('@vueuse/core')['useActiveElement']
   const useAiChat: typeof import('./composables/useAiChat')['useAiChat']
   const useAnimate: typeof import('@vueuse/core')['useAnimate']
@@ -369,7 +376,9 @@ declare module 'vue' {
   interface ComponentCustomProperties {
     readonly CommonUtil: UnwrapRef<typeof import('./utils/common')['CommonUtil']>
     readonly EVIDENCE_CAPTURE_LIMITS: UnwrapRef<typeof import('./utils/evidenceCapture')['EVIDENCE_CAPTURE_LIMITS']>
+    readonly EVIDENCE_CHUNK_SIZE_BYTES: UnwrapRef<typeof import('./utils/evidenceUpload')['EVIDENCE_CHUNK_SIZE_BYTES']>
     readonly EffectScope: UnwrapRef<typeof import('vue')['EffectScope']>
+    readonly EvidenceUploadCancelledError: UnwrapRef<typeof import('./utils/evidenceUpload')['EvidenceUploadCancelledError']>
     readonly Storage: UnwrapRef<typeof import('./utils/storage')['Storage']>
     readonly TEMPLATE_IDS: UnwrapRef<typeof import('./composables/useSubscribeMessage')['TEMPLATE_IDS']>
     readonly acceptHMRUpdate: UnwrapRef<typeof import('pinia')['acceptHMRUpdate']>
@@ -396,6 +405,7 @@ declare module 'vue' {
     readonly createSharedComposable: UnwrapRef<typeof import('@vueuse/core')['createSharedComposable']>
     readonly createTemplatePromise: UnwrapRef<typeof import('@vueuse/core')['createTemplatePromise']>
     readonly createUnrefFn: UnwrapRef<typeof import('@vueuse/core')['createUnrefFn']>
+    readonly createWeixinEvidenceFileReader: UnwrapRef<typeof import('./utils/evidenceUpload')['createWeixinEvidenceFileReader']>
     readonly customRef: UnwrapRef<typeof import('vue')['customRef']>
     readonly debouncedRef: UnwrapRef<typeof import('@vueuse/core')['debouncedRef']>
     readonly debouncedWatch: UnwrapRef<typeof import('@vueuse/core')['debouncedWatch']>
@@ -409,6 +419,8 @@ declare module 'vue' {
     readonly getCurrentInstance: UnwrapRef<typeof import('vue')['getCurrentInstance']>
     readonly getCurrentPath: UnwrapRef<typeof import('./utils/index')['getCurrentPath']>
     readonly getCurrentScope: UnwrapRef<typeof import('vue')['getCurrentScope']>
+    readonly getEvidenceFileMetadata: UnwrapRef<typeof import('./utils/evidenceUpload')['getEvidenceFileMetadata']>
+    readonly getEvidenceSessionStorageKey: UnwrapRef<typeof import('./utils/evidenceUpload')['getEvidenceSessionStorageKey']>
     readonly getSystemTheme: UnwrapRef<typeof import('./utils/systemTheme')['getSystemTheme']>
     readonly h: UnwrapRef<typeof import('vue')['h']>
     readonly ignorableWatch: UnwrapRef<typeof import('@vueuse/core')['ignorableWatch']>
@@ -518,6 +530,8 @@ declare module 'vue' {
     readonly unref: UnwrapRef<typeof import('vue')['unref']>
     readonly unrefElement: UnwrapRef<typeof import('@vueuse/core')['unrefElement']>
     readonly until: UnwrapRef<typeof import('@vueuse/core')['until']>
+    readonly uploadCapturedEvidence: UnwrapRef<typeof import('./utils/evidenceCapture')['uploadCapturedEvidence']>
+    readonly uploadEvidenceFile: UnwrapRef<typeof import('./utils/evidenceUpload')['uploadEvidenceFile']>
     readonly useActiveElement: UnwrapRef<typeof import('@vueuse/core')['useActiveElement']>
     readonly useAiChat: UnwrapRef<typeof import('./composables/useAiChat')['useAiChat']>
     readonly useAnimate: UnwrapRef<typeof import('@vueuse/core')['useAnimate']>
