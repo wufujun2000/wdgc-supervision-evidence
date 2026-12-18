@@ -1,0 +1,567 @@
+"""T-0018 证据双层分片后端行为测试；全部使用本地 SQLite 与假 S3。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.common.enums import RET
+from app.core.base_schema import AuthSchema, CoreUserSchema
+from app.core.database import async_db_session
+from app.core.dependencies import db_getter, require_mp_channel
+from app.core.exceptions import CustomException
+from app.core.tenant_context import TenantRequestContext
+from app.modules.mp.evidence.model import BizEvidenceUploadChunkModel, BizEvidenceUploadSessionModel
+from app.modules.mp.evidence.schema import EvidenceUploadInitSchema, EvidenceUploadSessionOutSchema
+from app.modules.mp.evidence.service import EvidenceUploadService
+from app.modules.platform.enterprise.model import EnterpriseModel
+from app.modules.system.user.model import UserModel
+from app.modules.task.storage.core.base import encrypt_password
+from app.modules.task.storage.core.factory import StorageAdapterFactory
+from app.modules.task.storage.core.s3_adapter import S3StorageAdapter
+from app.modules.task.storage.node.model import StorageNodeModel
+from app.modules.task.storage.node.service import StorageNodeService
+from app.modules.tenant.member.model import BizTenantMemberModel
+from app.modules.tenant.project.model import BizProjectMemberModel, BizProjectModel
+
+CHUNK = 2 * 1024 * 1024
+
+
+def _sha(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _jpeg(size: int) -> bytes:
+    return b"\xff\xd8\xff" + b"x" * (size - 5) + b"\xff\xd9"
+
+
+def _init(project_id: int, payload: bytes, filename: str = "scene.jpg") -> EvidenceUploadInitSchema:
+    content_type = "image/jpeg" if filename.endswith((".jpg", ".jpeg")) else "video/mp4" if filename.endswith(".mp4") else "application/pdf"
+    return EvidenceUploadInitSchema(
+        project_id=project_id,
+        filename=filename,
+        file_size=len(payload),
+        sha256=_sha(payload),
+        content_type=content_type,
+    )
+
+
+async def _stream(payload: bytes):
+    # 非对称读取块验证服务端不依赖客户端 stream 的切片边界。
+    for offset in range(0, len(payload), 65521):
+        yield payload[offset : offset + 65521]
+
+
+class _FakeS3Adapter(S3StorageAdapter):
+    instances: list[_FakeS3Adapter] = []
+    failures = 0
+    started: asyncio.Event | None = None
+    release: asyncio.Event | None = None
+
+    def __init__(self, config) -> None:
+        self.config = config
+        self.calls: list[tuple[str, str, str, str]] = []
+        self.closed = False
+        type(self).instances.append(self)
+
+    async def upload_evidence(self, local_path: str, remote_key: str, *, sha256: str, content_type: str) -> tuple[str, str]:
+        self.calls.append((local_path, remote_key, sha256, content_type))
+        if type(self).started is not None:
+            type(self).started.set()
+            assert type(self).release is not None
+            await type(self).release.wait()
+        if type(self).failures:
+            type(self).failures -= 1
+            raise RuntimeError("secret endpoint must not leak")
+        return remote_key, "version-1"
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def _clear_context():
+    TenantRequestContext.clear()
+    yield
+    TenantRequestContext.clear()
+
+
+@pytest.fixture
+async def env(test_client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch):
+    del test_client  # 仅用于触发隔离测试库布局
+    monkeypatch.setattr("app.modules.mp.evidence.service.EVIDENCE_TEMP_ROOT", tmp_path / "private")
+    _FakeS3Adapter.instances = []
+    _FakeS3Adapter.failures = 0
+    _FakeS3Adapter.started = None
+    _FakeS3Adapter.release = None
+    monkeypatch.setattr(StorageAdapterFactory, "create", staticmethod(lambda config: _FakeS3Adapter(config)))
+
+    suffix = uuid.uuid4().hex
+    async with async_db_session() as db, db.begin():
+        enterprise = EnterpriseModel(enterprise_code=f"E-{suffix}"[:32], name="证据测试企业", status=1)
+        other_enterprise = EnterpriseModel(enterprise_code=f"X-{suffix}"[:32], name="其他企业", status=1)
+        user = UserModel(username=f"u-{suffix}", password="x", name="项目成员")
+        outsider = UserModel(username=f"o-{suffix}", password="x", name="非项目成员", is_superuser=True)
+        other_user = UserModel(username=f"x-{suffix}", password="x", name="其他租户成员")
+        node = StorageNodeModel(
+            name=f"s3-{suffix}",
+            protocol="s3",
+            port=443,
+            username="ak",
+            password=encrypt_password("sk"),
+            bucket="evidence-test",
+            endpoint="https://example.invalid",
+            multipart_part_size=50,
+            multipart_concurrency=6,
+            multipart_memory_budget=512,
+            is_default=True,
+            status=0,
+        )
+        db.add_all([enterprise, other_enterprise, user, outsider, other_user, node])
+        await db.flush()
+        member = BizTenantMemberModel(tenant_id=enterprise.id, user_id=user.id, emp_no=f"M-{suffix}"[:32], status=0)
+        outsider_member = BizTenantMemberModel(tenant_id=enterprise.id, user_id=outsider.id, emp_no=f"O-{suffix}"[:32], status=0)
+        other_member = BizTenantMemberModel(tenant_id=other_enterprise.id, user_id=other_user.id, emp_no=f"X-{suffix}"[:32], status=0)
+        db.add_all([member, outsider_member, other_member])
+        await db.flush()
+        project = BizProjectModel(tenant_id=enterprise.id, project_code=f"P-{suffix}"[:32], name="证据项目", status=0)
+        other_project = BizProjectModel(tenant_id=enterprise.id, project_code=f"Q-{suffix}"[:32], name="未任命项目", status=0)
+        foreign_project = BizProjectModel(tenant_id=other_enterprise.id, project_code=f"F-{suffix}"[:32], name="外部项目", status=0)
+        db.add_all([project, other_project, foreign_project])
+        await db.flush()
+        db.add_all(
+            [
+                BizProjectMemberModel(tenant_id=enterprise.id, project_id=project.id, member_id=member.id, role_code="SA", status=0),
+                BizProjectMemberModel(tenant_id=other_enterprise.id, project_id=foreign_project.id, member_id=other_member.id, role_code="SA", status=0),
+            ]
+        )
+        ids = SimpleNamespace(
+            tenant_id=enterprise.id,
+            member_id=member.id,
+            other_tenant_id=other_enterprise.id,
+            project_id=project.id,
+            other_project_id=other_project.id,
+            foreign_project_id=foreign_project.id,
+            user_id=user.id,
+            outsider_id=outsider.id,
+            outsider_member_id=outsider_member.id,
+            other_user_id=other_user.id,
+            other_member_id=other_member.id,
+            node_id=node.id,
+        )
+
+    async def _active_source(self, source_id: int | None = None):
+        if source_id is not None and source_id != ids.node_id:
+            raise CustomException(msg="wrong node")
+        return await self.db.get(StorageNodeModel, ids.node_id)
+
+    monkeypatch.setattr(StorageNodeService, "get_active_source", _active_source)
+    return ids
+
+
+def _auth(user_id: int, channel: str = "mp") -> AuthSchema:
+    return AuthSchema(user=CoreUserSchema(id=user_id), channel=channel)
+
+
+def _context(tenant_id: int, member_id: int | None) -> None:
+    # member_id 必须由认证链注入；测试中非成员传 None 验证 fail-closed。
+    TenantRequestContext.set(TenantRequestContext(tenant_id=tenant_id, member_id=member_id))
+
+
+async def _create(db: AsyncSession, env, payload: bytes, filename: str = "scene.jpg") -> EvidenceUploadSessionOutSchema:
+    return await EvidenceUploadService(_auth(env.user_id), db).create(_init(env.project_id, payload, filename))
+
+
+async def _put_all(db: AsyncSession, env, session_id: str, payload: bytes) -> None:
+    service = EvidenceUploadService(_auth(env.user_id), db)
+    for index, offset in enumerate(range(0, len(payload), CHUNK)):
+        part = payload[offset : offset + CHUNK]
+        await service.put_chunk(session_id, index, _sha(part), _stream(part))
+
+
+async def test_chunk_sizes_out_of_order_idempotency_and_private_response(env) -> None:
+    payload = _jpeg(CHUNK + 123)
+    _context(env.tenant_id, None)
+    async with async_db_session() as db, db.begin():
+        with pytest.raises(CustomException) as denied:
+            await _create(db, env, payload)
+        assert denied.value.code == RET.FORBIDDEN.code
+
+    # 用真实成员上下文重新执行；上一条失败事务已回滚。
+    async with async_db_session() as seed, seed.begin():
+        member_id = await seed.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db, db.begin():
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        session = await _create(db, env, payload)
+        assert session.chunk_size == CHUNK
+        assert session.total_chunks == 2
+        assert session.remote_key.startswith(f"evidence/{env.tenant_id}/{env.project_id}/")
+        assert session.remote_key.endswith(f"/{session.session_id}.jpg")
+        assert "temp_path" not in session.model_dump() and "storage_node_id" not in session.model_dump()
+        stored = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == session.session_id))
+        assert stored is not None and stored.file_size == len(payload) and stored.lock_version == 1
+        assert stored.storage_node_id == env.node_id
+        assert stored.tenant_id == env.tenant_id and stored.project_id == env.project_id and stored.created_id == env.user_id
+        assert stored.sha256 == _sha(payload) and stored.content_type == "image/jpeg"
+
+        last = payload[CHUNK:]
+        with pytest.raises(CustomException, match="大小错误"):
+            await service.put_chunk(session.session_id, 0, _sha(payload[:CHUNK]), _stream(payload[: CHUNK - 1]))
+        with pytest.raises(CustomException, match="SHA256"):
+            await service.put_chunk(session.session_id, 0, "0" * 64, _stream(payload[:CHUNK]))
+        with pytest.raises(CustomException, match="超过"):
+            await service.put_chunk(session.session_id, 0, _sha(payload[:CHUNK]), _stream(payload[: CHUNK + 1]))
+        with pytest.raises(CustomException, match="大小错误"):
+            await service.put_chunk(session.session_id, 0, _sha(last), _stream(last))
+
+        result = await service.put_chunk(session.session_id, 1, _sha(last), _stream(last))
+        assert result.received_chunks == [1]
+        result = await service.put_chunk(session.session_id, 0, _sha(payload[:CHUNK]), _stream(payload[:CHUNK]))
+        assert result.received_chunks == [0, 1]
+        # 相同序号、大小与哈希无需覆盖文件即可幂等成功。
+        result = await service.put_chunk(session.session_id, 0, _sha(payload[:CHUNK]), _stream(b""))
+        assert result.received_chunks == [0, 1]
+        with pytest.raises(CustomException, match="不同内容"):
+            await service.put_chunk(session.session_id, 0, _sha(b"different"), _stream(b"different"))
+
+        model = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == session.session_id))
+        assert model is not None
+        from pathlib import Path
+
+        assert Path(model.temp_path).read_bytes() == payload
+        chunks = list(await db.scalars(select(BizEvidenceUploadChunkModel).where(BizEvidenceUploadChunkModel.session_id == model.id)))
+        assert sorted((c.chunk_index, c.chunk_size) for c in chunks) == [(0, CHUNK), (1, 123)]
+
+
+async def test_complete_success_idempotent_and_s3_overrides(env) -> None:
+    payload = _jpeg(CHUNK + 17)
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        session = await _create(db, env, payload)
+        await db.commit()
+        await _put_all(db, env, session.session_id, payload)
+        await db.commit()
+        done = await service.complete(session.session_id)
+        assert done.status == "done" and done.remote_version_id == "version-1" and done.legal_hold_status == "on"
+        assert done.error_message is None
+        adapter = _FakeS3Adapter.instances[-1]
+        assert adapter.config.multipart_part_size == 5
+        assert adapter.config.multipart_concurrency == 2
+        assert adapter.config.multipart_memory_budget == 32
+        assert adapter._multipart_settings()[:2] == (5 * 1024 * 1024, 2)
+        assert adapter.closed
+        from pathlib import Path
+
+        stored = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == session.session_id))
+        assert stored is not None and not Path(stored.temp_path).exists()
+        again = await service.complete(session.session_id)
+        assert again == done and len(_FakeS3Adapter.instances) == 1
+        with pytest.raises(CustomException, match="不可终止"):
+            await service.abort(session.session_id)
+
+
+async def test_missing_hash_signature_and_remote_failure_retry(env) -> None:
+    payload = _jpeg(CHUNK + 31)
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        missing = await _create(db, env, payload)
+        await db.commit()
+        with pytest.raises(CustomException, match="不完整"):
+            await service.complete(missing.session_id)
+
+        session = await _create(db, env, payload)
+        await db.commit()
+        await _put_all(db, env, session.session_id, payload)
+        await db.commit()
+        _FakeS3Adapter.failures = 1
+        with pytest.raises(CustomException) as failed:
+            await service.complete(session.session_id)
+        assert "secret" not in str(failed.value)
+        failed_view = await service.get(session.session_id)
+        assert failed_view.status == "failed" and "secret" not in (failed_view.error_message or "")
+        from pathlib import Path
+
+        stored = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == session.session_id))
+        assert stored is not None and Path(stored.temp_path).exists()
+        done = await service.complete(session.session_id)
+        assert done.status == "done" and done.remote_version_id == "version-1"
+
+        bad_hash = _init(env.project_id, payload)
+        bad_hash.sha256 = "0" * 64
+        bad_session = await EvidenceUploadService(_auth(env.user_id), db).create(bad_hash)
+        await db.commit()
+        await _put_all(db, env, bad_session.session_id, payload)
+        await db.commit()
+        with pytest.raises(CustomException, match="完整文件 SHA256"):
+            await service.complete(bad_session.session_id)
+
+        fake_jpeg = b"not-a-jpeg"
+        bad_signature = await _create(db, env, fake_jpeg)
+        await db.commit()
+        await _put_all(db, env, bad_signature.session_id, fake_jpeg)
+        await db.commit()
+        with pytest.raises(CustomException, match="文件签名"):
+            await service.complete(bad_signature.session_id)
+
+
+async def test_concurrent_complete_conflicts_while_remote_uploading(env) -> None:
+    payload = _jpeg(128)
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        session = await _create(db, env, payload)
+        await db.commit()
+        await _put_all(db, env, session.session_id, payload)
+        await db.commit()
+
+    _FakeS3Adapter.started = asyncio.Event()
+    _FakeS3Adapter.release = asyncio.Event()
+
+    async def _first() -> None:
+        async with async_db_session() as first_db:
+            result = await EvidenceUploadService(_auth(env.user_id), first_db).complete(session.session_id)
+            assert result.status == "done"
+
+    task = asyncio.create_task(_first())
+    await asyncio.wait_for(_FakeS3Adapter.started.wait(), timeout=2)
+    async with async_db_session() as second_db:
+        with pytest.raises(CustomException) as conflict:
+            await EvidenceUploadService(_auth(env.user_id), second_db).complete(session.session_id)
+        assert conflict.value.code == RET.CONFLICT.code
+        with pytest.raises(CustomException, match="不可终止"):
+            await EvidenceUploadService(_auth(env.user_id), second_db).abort(session.session_id)
+    _FakeS3Adapter.release.set()
+    await asyncio.wait_for(task, timeout=2)
+    assert len(_FakeS3Adapter.instances) == 1
+
+
+async def test_limits_expiry_abort_and_cleanup(env) -> None:
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        service = EvidenceUploadService(_auth(env.user_id), db)
+        for size in (5 * 1024 * 1024 - 1, 5 * 1024 * 1024, 5 * 1024 * 1024 + 1):
+            data = EvidenceUploadInitSchema(
+                project_id=env.project_id,
+                filename="large.pdf",
+                file_size=size,
+                sha256="1" * 64,
+                content_type="application/pdf",
+            )
+            created = await service.create(data)
+            assert created.total_chunks == (size + CHUNK - 1) // CHUNK
+            aborted = await service.abort(created.session_id)
+            assert aborted.status == "aborted"
+            with pytest.raises(CustomException, match="禁止写入"):
+                await service.put_chunk(created.session_id, 0, "0" * 64, _stream(b"x"))
+
+        with pytest.raises(CustomException, match="10 MiB"):
+            await service.create(
+                EvidenceUploadInitSchema(
+                    project_id=env.project_id,
+                    filename="too-big.jpg",
+                    file_size=10 * 1024 * 1024 + 1,
+                    sha256="2" * 64,
+                    content_type="image/jpeg",
+                )
+            )
+        exact_photo = await service.create(
+            EvidenceUploadInitSchema(
+                project_id=env.project_id,
+                filename="exact.jpg",
+                file_size=10 * 1024 * 1024,
+                sha256="2" * 64,
+                content_type="image/jpeg",
+            )
+        )
+        await service.abort(exact_photo.session_id)
+        exact_pdf = await service.create(
+            EvidenceUploadInitSchema(
+                project_id=env.project_id,
+                filename="exact.pdf",
+                file_size=50 * 1024 * 1024,
+                sha256="2" * 64,
+                content_type="application/pdf",
+            )
+        )
+        await service.abort(exact_pdf.session_id)
+        with pytest.raises(ValueError):
+            EvidenceUploadInitSchema(
+                project_id=env.project_id,
+                filename="too-big.mp4",
+                file_size=50 * 1024 * 1024 + 1,
+                sha256="2" * 64,
+                content_type="video/mp4",
+            )
+        with pytest.raises(ValueError):
+            EvidenceUploadInitSchema.model_validate(
+                {
+                    "project_id": env.project_id,
+                    "filename": "node.jpg",
+                    "file_size": 64,
+                    "sha256": "2" * 64,
+                    "content_type": "image/jpeg",
+                    "storage_node_id": env.node_id,
+                }
+            )
+
+        expired = await _create(db, env, _jpeg(64))
+        await db.commit()
+        stored = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == expired.session_id))
+        assert stored is not None
+        temp_path = stored.temp_path
+        stored.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await db.commit()
+        await _create(db, env, _jpeg(65))
+        await db.commit()
+        await db.refresh(stored)
+        from pathlib import Path
+
+        assert stored.status == "aborted" and not Path(temp_path).exists()
+        with pytest.raises(CustomException, match="禁止写入"):
+            await service.put_chunk(expired.session_id, 0, "0" * 64, _stream(b"x"))
+
+
+async def test_cross_tenant_project_user_and_mp_channel_guard(env) -> None:
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        session = await _create(db, env, _jpeg(64))
+        await db.commit()
+        with pytest.raises(CustomException) as wrong_project:
+            await EvidenceUploadService(_auth(env.user_id), db).create(_init(env.other_project_id, _jpeg(64)))
+        assert wrong_project.value.code == RET.FORBIDDEN.code
+
+    _context(env.tenant_id, env.outsider_member_id)
+    async with async_db_session() as db:
+        with pytest.raises(CustomException) as outsider:
+            await EvidenceUploadService(_auth(env.outsider_id), db).get(session.session_id)
+        assert outsider.value.code in {RET.NOT_FOUND.code, RET.FORBIDDEN.code}
+
+    _context(env.other_tenant_id, env.other_member_id)
+    async with async_db_session() as db:
+        with pytest.raises(CustomException) as foreign:
+            await EvidenceUploadService(_auth(env.other_user_id), db).get(session.session_id)
+        assert foreign.value.code == RET.NOT_FOUND.code
+
+    assert await require_mp_channel(_auth(env.user_id, "mp"))
+    with pytest.raises(CustomException) as pc:
+        await require_mp_channel(_auth(env.user_id, "pc"))
+    assert pc.value.code == RET.FORBIDDEN.code
+
+
+async def test_five_routes_success_envelope_and_raw_body(env, test_client: TestClient) -> None:
+    from conftest import _app
+
+    async def _request_db():
+        async with async_db_session() as session, session.begin():
+            TenantRequestContext.set(TenantRequestContext(tenant_id=env.tenant_id, member_id=env.member_id))
+            try:
+                yield session
+            finally:
+                TenantRequestContext.clear()
+
+    _app.dependency_overrides[require_mp_channel] = lambda: _auth(env.user_id)
+    _app.dependency_overrides[db_getter] = _request_db
+    try:
+        payload = _jpeg(CHUNK + 5)
+        response = test_client.post(
+            "/mp/evidence/multipart/init",
+            json={
+                "project_id": env.project_id,
+                "filename": "route.jpg",
+                "file_size": len(payload),
+                "sha256": _sha(payload),
+                "content_type": "image/jpeg",
+            },
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["success"] is True and body["data"]["chunk_size"] == CHUNK
+        session_id = body["data"]["session_id"]
+        assert set(body["data"]) == {
+            "session_id", "status", "chunk_size", "total_chunks", "received_chunks", "expires_at",
+            "remote_key", "remote_version_id", "legal_hold_status", "error_message",
+        }
+        last = payload[CHUNK:]
+        response = test_client.put(
+            f"/mp/evidence/multipart/{session_id}/chunks/1",
+            content=last,
+            headers={"Content-Type": "application/octet-stream", "X-Chunk-SHA256": _sha(last)},
+        )
+        assert response.status_code == 200 and response.json()["data"]["received_chunks"] == [1]
+        response = test_client.put(
+            f"/mp/evidence/multipart/{session_id}/chunks/0",
+            content=payload[:CHUNK],
+            headers={"Content-Type": "application/octet-stream", "X-Chunk-SHA256": _sha(payload[:CHUNK])},
+        )
+        assert response.status_code == 200 and response.json()["data"]["received_chunks"] == [0, 1]
+        response = test_client.get(f"/mp/evidence/multipart/{session_id}")
+        assert response.status_code == 200 and response.json()["data"]["received_chunks"] == [0, 1]
+        response = test_client.post(f"/mp/evidence/multipart/{session_id}/complete")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "done"
+        assert response.json()["data"]["legal_hold_status"] == "on"
+
+        response = test_client.post(
+            "/mp/evidence/multipart/init",
+            json={
+                "project_id": env.project_id,
+                "filename": "abort.jpg",
+                "file_size": 64,
+                "sha256": _sha(_jpeg(64)),
+                "content_type": "image/jpeg",
+            },
+        )
+        abort_id = response.json()["data"]["session_id"]
+        response = test_client.delete(f"/mp/evidence/multipart/{abort_id}")
+        assert response.status_code == 200 and response.json()["data"]["status"] == "aborted"
+    finally:
+        _app.dependency_overrides.pop(require_mp_channel, None)
+        _app.dependency_overrides.pop(db_getter, None)
+
+
+async def test_file_write_db_failure_can_be_rewritten(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = _jpeg(CHUNK)
+    async with async_db_session() as db, db.begin():
+        member_id = await db.scalar(select(BizTenantMemberModel.id).where(BizTenantMemberModel.user_id == env.user_id))
+    _context(env.tenant_id, member_id)
+    async with async_db_session() as db:
+        session = await _create(db, env, payload)
+        await db.commit()
+        original_flush = db.flush
+        calls = 0
+
+        async def _fail_once() -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("simulated DB outage")
+            await original_flush()
+
+        monkeypatch.setattr(db, "flush", _fail_once)
+        with pytest.raises(RuntimeError, match="simulated"):
+            await EvidenceUploadService(_auth(env.user_id), db).put_chunk(session.session_id, 0, _sha(payload), _stream(payload))
+        await db.rollback()
+
+    async with async_db_session() as retry_db:
+        result = await EvidenceUploadService(_auth(env.user_id), retry_db).put_chunk(session.session_id, 0, _sha(payload), _stream(payload))
+        assert result.received_chunks == [0]

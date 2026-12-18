@@ -191,7 +191,7 @@ docker compose --env-file src/backend/env/.env.dev -f deploy/dev/docker-compose.
 | `OPERATION_RECORD_METHOD`、`GZIP_MIN_SIZE`、`GZIP_COMPRESS_LEVEL` | 非秘密 | 按性能与审计基线配置 |
 | `UPLOAD_FILE_PATH`、`UPLOAD_MACHINE` | 非秘密部署参数 | 按实际存储拓扑配置（ADR-002 已定案对象级留存/目录契约，生产对象存储服务选型与桶配置另行评审） |
 | `ALLOWED_EXTENSIONS`、`MAX_FILE_SIZE` | 非秘密，影响安全与资源限制 | 生产显式核验 |
-| `EVIDENCE_ALLOWED_EXTENSIONS`、`EVIDENCE_PHOTO_MAX_SIZE`、`EVIDENCE_VIDEO_MAX_SIZE`、`EVIDENCE_CHUNK_THRESHOLD`、`EVIDENCE_CHUNK_SIZE` | 非秘密，现场采证格式/大小与弱网分片边界 | 按 `DEC-005` / `D-04` 统一控制（照片 10MB、视频 50MB、>5MB 按 2MB 分片） |
+| `EVIDENCE_ALLOWED_EXTENSIONS`、`EVIDENCE_PHOTO_MAX_SIZE`、`EVIDENCE_VIDEO_MAX_SIZE`、`EVIDENCE_CHUNK_THRESHOLD`、`EVIDENCE_CHUNK_SIZE` | 非秘密，现场采证格式/大小与客户端弱网分片边界 | 按 `DEC-005` / `D-04` 统一控制（照片 10MiB、视频 50MiB、>5MiB 提示弱网续传，客户端按 2MiB 分片）；后端私有临时文件聚合后，S3 Multipart 复用存储节点配置且不得小于 5MiB（末片除外），两套分片语义不得混用 |
 
 ## 7. 前端与小程序配置边界
 

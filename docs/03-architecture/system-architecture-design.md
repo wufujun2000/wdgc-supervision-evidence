@@ -201,9 +201,10 @@ erDiagram
 1. **端侧强制实时相机与 Canvas 水印压印（`P-MP-04`）**：
    - 使用微信小程序原生 `<camera>` 组件（禁用 `uni.chooseImage` 相册入口），快门触发后先获取原始相机帧并计算 **原始帧摘要 `raw_frame_sha256`**；通过离屏 `Canvas 2D` 将防伪水印（企业编码、项目名称及编码、危大及节点号+`★/△`、UTC+8 时间、姓名工号、WGS-84 经纬度及电子围栏状态、**`media_guid` + `raw_frame_sha256` 前 16 位**）硬编码绘制到图片像素层（**彻底消除“将最终文件自身 SHA-256 写入自身水印”的自引用悖论**），耗时控制在 `300ms ~ 800ms`。
    - 坐标系转换：内置纯算法 `gcj02_to_wgs84(lng, lat)`，将 `uni.getLocation({ type: 'gcj02' })` 实时转换为司法标准 WGS-84 大地坐标并计算与项目中心点的 Haversine 球面距离（判定是否在电子围栏内）。
-2. **离线沙箱队列与 5MB 分片断点续传（`P-MP-05` / `P-MP-09`）**：
+2. **离线沙箱队列与双层分片断点续传（`P-MP-05` / `P-MP-09`）**：
    - 本地沙箱通过 `uni.getFileSystemManager()` 存储离线文件，严格遵守微信小程序 **200MB 本地文件系统硬限制**，Pinia 持久化队列执行 **“150MB 字节硬红线（预留 50MB 系统余量）+ 数量软上限（最多 40 张照片或 3 段离线短视频）”** 双重配额拦截，并支持重启恢复与断点续传。
-   - 网络恢复（`uni.onNetworkStatusChange`）后自动按 FIFO 激活上传队列；超过 20MB 的视频按固定 **5MB 分片** 调用后端 `/api/v1/mp/evidence/multipart/{init,upload,complete}` 对接阿里云 OSS / MinIO Multipart Upload，失败按 `1s → 2s → 4s` 指数退避重试。
+   - 网络恢复（`uni.onNetworkStatusChange`）后自动按 FIFO 激活上传队列；客户端按 **2MiB（末片除外）** 调用后端 `/api/v1/mp/evidence/multipart/{init,chunks,complete}`，服务端以已持久化分片为准只补缺失片，失败按 `1s → 2s → 4s` 指数退避重试。
+   - **客户端分片与对象存储分片不得混为一谈**：后端在私有临时文件中按偏移聚合 2MiB 分片，完成全文件 SHA-256 与媒体校验后，再以 **不小于 5MiB（末片除外）** 的 S3 Multipart 上传对象存储；不得将 2MiB 客户端分片直接作为 S3 `UploadPart`，也不得通过仅修改进度显示伪装兼容。
 3. **服务端三重 SHA-256 核验与时间漂移检测**：
    - **入库核验与离线单调时钟校验**：服务端接收文件流时边写边算最终归档 `hashlib.sha256()`（对应标准字段 `B301`）；结合端侧单调时钟（`performance.now()`）与最近 NTP 基准时间校验拍摄设备时钟，**区分“正常离线排队上传（`is_offline_queued=1` 不误报）”与“设备系统时间人为拨改 >15 分钟（`time_drift_warning=1`）”**，彻底消除地下室正常离线作业误报。
    - **调阅实时全文件核验**：查看影像详情或出证时，后端从 OSS / MinIO 拉取全文件流执行 **全文件 SHA-256** 与入库 `file_sha256` 比对（不使用无法证明全文件一致性的 ETag/CRC64 或抽样哈希替代），返回 `integrity_verified: true/false` 驱动前端展示绿色安全印章或红色【证据失效】警报。
@@ -247,7 +248,7 @@ erDiagram
   - 在 `platform-web` 完成 `P-PC-01`（监理企业租户开通）、`P-PC-02`（标准节点库管理）、`P-PC-03`（全局与特权穿透审计日志）。
 - **Phase 3：租户核心后端 API 与微信小程序端（`mp-app` `P-MP-01~09`）交付**
   - 完成租户后端 6 大业务中心 API；
-  - 在 `mp-app` 完成微信登录、自适应工作台、原生相机 + Canvas 双哈希水印、150MB 字节离线沙箱队列 + 单调时钟防漂移、5MB 分片续传、单据胶囊、专监移动审核与总监红黄灯看板。
+   - 在 `mp-app` 完成微信登录、自适应工作台、原生相机 + Canvas 双哈希水印、150MB 字节离线沙箱队列 + 单调时钟防漂移、客户端 2MiB 分片续传与服务端不小于 5MiB 的 S3 Multipart、单据胶囊、专监移动审核与总监红黄灯看板。
 - **Phase 4：Figma Make 租户工作台（`tenant-web` `P-PC-04~14`）接入与联调**
   - 接收产品负责人定稿的 Figma Make React 工程放入 `src/tenant-web/`；
   - 执行“保皮换骨”注入路由与 API 层，完成高清看图审核台、双图同屏隐患闭环、GB/T 50319 表单 PDF 导出、五级目录调阅与异步 ZIP 证据包（含离线校验工具）全链路联调验收。

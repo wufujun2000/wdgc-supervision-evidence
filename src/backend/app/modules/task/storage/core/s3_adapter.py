@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from app.core.exceptions import CustomException
@@ -101,6 +102,80 @@ class S3StorageAdapter(BaseStorageAdapter):
             logger.exception('S3 上传失败')
             raise
         return remote_path
+
+    def _sync_upload_evidence(
+        self,
+        local_path: str,
+        remote_key: str,
+        *,
+        sha256: str,
+        content_type: str,
+    ) -> tuple[str, str]:
+        """上传受保护证据；同键同哈希复用，以恢复“上传成功、后续步骤失败”。"""
+        bucket = self._require_bucket()
+        versioning = self.client.get_bucket_versioning(Bucket=bucket)
+        if versioning.get("Status") != "Enabled":
+            raise CustomException(msg="证据 Bucket 必须启用 Versioning")
+        lock_config = self.client.get_object_lock_configuration(Bucket=bucket)
+        if lock_config.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled") != "Enabled":
+            raise CustomException(msg="证据 Bucket 必须启用 ObjectLock")
+
+        existing: dict[str, Any] | None = None
+        try:
+            existing = self.client.head_object(Bucket=bucket, Key=remote_key)
+        except botocore_exceptions.ClientError as exc:
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            error_code = str(exc.response.get("Error", {}).get("Code", ""))
+            if status_code != 404 and error_code not in {"404", "NoSuchKey", "NotFound"}:
+                raise
+        if existing is None:
+            part_size, concurrency, _ = self._multipart_settings()
+            transfer_config = boto_transfer.TransferConfig(
+                multipart_threshold=part_size,
+                multipart_chunksize=part_size,
+                max_concurrency=concurrency,
+            )
+            self.client.upload_file(
+                local_path,
+                bucket,
+                remote_key,
+                ExtraArgs={"Metadata": {"sha256": sha256}, "ContentType": content_type},
+                Config=transfer_config,
+            )
+            head = self.client.head_object(Bucket=bucket, Key=remote_key)
+        else:
+            metadata = existing.get("Metadata") or {}
+            if str(metadata.get("sha256", "")).lower() != sha256:
+                raise CustomException(msg="远端证据键已存在不同内容，禁止覆盖")
+            head = existing
+
+        version_id = head.get("VersionId")
+        if not version_id:
+            raise CustomException(msg="证据上传响应缺少 VersionId")
+        self.client.put_object_legal_hold(
+            Bucket=bucket,
+            Key=remote_key,
+            VersionId=version_id,
+            LegalHold={"Status": "ON"},
+        )
+        return remote_key, str(version_id)
+
+    async def upload_evidence(
+        self,
+        local_path: str,
+        remote_key: str,
+        *,
+        sha256: str,
+        content_type: str,
+    ) -> tuple[str, str]:
+        """同步 SDK 全程在线程中执行；调用方负责在 finally 中关闭 adapter。"""
+        return await asyncio.to_thread(
+            self._sync_upload_evidence,
+            local_path,
+            remote_key,
+            sha256=sha256,
+            content_type=content_type,
+        )
 
     def _sync_download(self, remote_path: str, local_path: str) -> str:
         try:
