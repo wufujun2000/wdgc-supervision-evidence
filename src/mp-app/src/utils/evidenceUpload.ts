@@ -139,21 +139,21 @@ export function createWeixinEvidenceFileReader(): EvidenceFileReader {
   const fileSystem = wx.getFileSystemManager()
   return {
     read(filePath, position, length) {
-      const { promise, resolve, reject } = Promise.withResolvers<ArrayBuffer>()
-      fileSystem.readFile({
-        filePath,
-        position,
-        length,
-        success: (result) => {
-          if (typeof result.data === 'string') {
-            reject(new TypeError('微信 readFile 未返回 ArrayBuffer'))
-            return
-          }
-          resolve(result.data)
-        },
-        fail: error => reject(new Error(error.errMsg || '微信 readFile 读取失败')),
+      return new Promise<ArrayBuffer>((resolve, reject) => {
+        fileSystem.readFile({
+          filePath,
+          position,
+          length,
+          success: (result) => {
+            if (typeof result.data === 'string') {
+              reject(new TypeError('微信 readFile 未返回 ArrayBuffer'))
+              return
+            }
+            resolve(result.data)
+          },
+          fail: error => reject(new Error(error.errMsg || '微信 readFile 读取失败')),
+        })
       })
-      return promise
     },
   }
 }
@@ -250,6 +250,27 @@ async function requestWithRetry<T>(
       retry += 1
       await control.sleep(retryDelayMs * 2 ** (retry - 1))
     }
+  }
+}
+
+async function completeOnceWithRefresh(
+  api: EvidenceMultipartClient,
+  sessionId: string,
+  control: UploadControl,
+  maxRetries: number,
+  retryDelayMs: number,
+  applySession: (session: EvidenceMultipartSession) => void,
+): Promise<void> {
+  control.throwIfCancelled()
+  try {
+    applySession(await control.send(api.complete(sessionId)))
+  }
+  catch (error) {
+    control.throwIfCancelled()
+    const status = httpStatus(error)
+    if (status !== undefined && status >= 400 && status < 500 && status !== 409)
+      throw error
+    applySession(await requestWithRetry(control, maxRetries, retryDelayMs, () => api.get(sessionId)))
   }
 }
 
@@ -395,8 +416,7 @@ async function executeEvidenceUpload(
   }
 
   if (currentSession().status === 'uploading' || currentSession().status === 'failed') {
-    const completed = await requestWithRetry(control, maxRetries, retryDelayMs, () => api.complete(sessionId))
-    applySession(completed)
+    await completeOnceWithRefresh(api, sessionId, control, maxRetries, retryDelayMs, applySession)
   }
 
   if (currentSession().status !== 'done' && currentSession().status !== 'remote_uploading') {
@@ -419,15 +439,8 @@ async function executeEvidenceUpload(
   }
 
   if (currentSession().status === 'remote_uploading') {
-    // 轮询超时后主动触发一次服务端租约恢复；409 表示原最终化仍在处理，不能盲目重复调用。
-    try {
-      applySession(await api.complete(sessionId))
-    }
-    catch (error) {
-      if (httpStatus(error) !== 409)
-        throw error
-      applySession(await api.get(sessionId))
-    }
+    // 轮询超时后主动触发一次服务端租约恢复；409/网络错误/超时先 GET 刷新，不能盲目重复调用。
+    await completeOnceWithRefresh(api, sessionId, control, maxRetries, retryDelayMs, applySession)
   }
   if (currentSession().status === 'failed')
     throw new Error(`证据上传失败：${session.error_message || '服务端已标记 failed'}；会话已保留，可重试完成`)
@@ -444,9 +457,9 @@ export function uploadEvidenceFile(
   let cancelled = false
   let activeRequest: EvidenceRequest<unknown> | undefined
   const sleep = dependencies.sleep ?? ((milliseconds) => {
-    const { promise, resolve } = Promise.withResolvers<void>()
-    setTimeout(resolve, milliseconds)
-    return promise
+    return new Promise<void>((resolve) => {
+      setTimeout(resolve, milliseconds)
+    })
   })
 
   const control: UploadControl = {

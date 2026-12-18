@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { EVIDENCE_CHUNK_TIMEOUT_MS, EvidenceMultipartAPI } from '@/api/module_evidence'
+import {
+  EVIDENCE_CHUNK_TIMEOUT_MS,
+  EVIDENCE_COMPLETE_TIMEOUT_MS,
+  EvidenceMultipartAPI,
+} from '@/api/module_evidence'
 
 const { http } = vi.hoisted(() => ({
   http: {
@@ -45,7 +49,10 @@ describe('evidenceMultipartAPI', () => {
     EvidenceMultipartAPI.abort('session-1')
 
     expect(http.Post).toHaveBeenNthCalledWith(1, '/mp/evidence/multipart/init', expect.objectContaining({ file_size: 1024 }), expect.anything())
-    expect(http.Post).toHaveBeenNthCalledWith(2, '/mp/evidence/multipart/session-1/complete', undefined, expect.anything())
+    expect(http.Post).toHaveBeenNthCalledWith(2, '/mp/evidence/multipart/session-1/complete', undefined, {
+      meta: { silent: true, timeout: EVIDENCE_COMPLETE_TIMEOUT_MS },
+    })
     expect(http.Delete).toHaveBeenCalledWith('/mp/evidence/multipart/session-1', undefined, expect.anything())
+    expect(EVIDENCE_COMPLETE_TIMEOUT_MS).toBe(15 * 60 * 1000)
   })
 })

@@ -12,6 +12,7 @@ from typing import BinaryIO
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common import error_codes
 from app.common.enums import RET
 from app.config.path_conf import BASE_DIR
 from app.config.setting import settings
@@ -26,6 +27,7 @@ from app.modules.task.storage.core.s3_adapter import S3StorageAdapter
 from app.modules.task.storage.node.service import StorageNodeService
 from app.modules.tenant.member.model import BizTenantMemberModel
 from app.modules.tenant.project.model import BizProjectMemberModel, BizProjectModel
+from app.modules.tenant.project.schema import ProjectStatus
 from app.utils.common_util import uuid4_str
 
 from .model import BizEvidenceUploadChunkModel, BizEvidenceUploadSessionModel
@@ -61,12 +63,20 @@ class EvidenceUploadService:
             raise self._error("当前租户上下文为只读，禁止上传证据", RET.FORBIDDEN)
         return context.tenant_id, context.member_id, user_id
 
-    async def _ensure_project_member(self, project_id: int, tenant_id: int, member_id: int, user_id: int) -> None:
-        """平台权限不能替代企业成员身份与当前项目任命。"""
+    async def _ensure_project_member(
+        self,
+        project_id: int,
+        tenant_id: int,
+        member_id: int,
+        user_id: int,
+        *,
+        require_writable: bool = False,
+    ) -> None:
+        """平台权限不能替代企业成员身份与当前项目任命；写路径另行要求项目在监。"""
         stmt = (
-            select(BizProjectMemberModel.id)
+            select(BizProjectModel.status)
+            .join(BizProjectMemberModel, BizProjectMemberModel.project_id == BizProjectModel.id)
             .join(BizTenantMemberModel, BizTenantMemberModel.id == BizProjectMemberModel.member_id)
-            .join(BizProjectModel, BizProjectModel.id == BizProjectMemberModel.project_id)
             .where(
                 BizProjectMemberModel.project_id == project_id,
                 BizProjectMemberModel.member_id == member_id,
@@ -81,12 +91,19 @@ class EvidenceUploadService:
                 BizProjectModel.is_deleted.is_(False),
             )
         )
-        if await self.db.scalar(stmt) is None:
+        project_status = await self.db.scalar(stmt)
+        if project_status is None:
             raise self._error("当前账号不是该项目在任成员，禁止访问证据上传会话", RET.FORBIDDEN)
+        if require_writable and project_status != ProjectStatus.IN_SUPERVISION:
+            raise CustomException(
+                msg="仅在监状态项目允许写入证据上传会话",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS,
+            )
 
-    async def _identity_for_project(self, project_id: int) -> tuple[int, int]:
+    async def _identity_for_project(self, project_id: int, *, require_writable: bool = False) -> tuple[int, int]:
         tenant_id, member_id, user_id = self._identity()
-        await self._ensure_project_member(project_id, tenant_id, member_id, user_id)
+        await self._ensure_project_member(project_id, tenant_id, member_id, user_id, require_writable=require_writable)
         return tenant_id, user_id
 
     @staticmethod
@@ -178,8 +195,9 @@ class EvidenceUploadService:
             if ext in {".jpg", ".jpeg"}:
                 valid = expected_size >= 4 and header.startswith(b"\xff\xd8\xff")
                 if valid:
-                    stream.seek(-2, os.SEEK_END)
-                    valid = stream.read(2) == b"\xff\xd9"
+                    tail_size = min(expected_size, 65536)
+                    stream.seek(expected_size - tail_size)
+                    valid = b"\xff\xd9" in stream.read(tail_size)
             elif ext == ".pdf":
                 stream.seek(max(0, expected_size - 1024))
                 valid = header.startswith(b"%PDF-") and b"%%EOF" in stream.read()
@@ -232,7 +250,13 @@ class EvidenceUploadService:
             error_message=session.error_message,
         )
 
-    async def _get(self, session_id: str, *, lock: bool = False) -> BizEvidenceUploadSessionModel:
+    async def _get(
+        self,
+        session_id: str,
+        *,
+        lock: bool = False,
+        require_writable: bool = False,
+    ) -> BizEvidenceUploadSessionModel:
         tenant_id, member_id, user_id = self._identity()
         stmt = select(BizEvidenceUploadSessionModel).where(
             BizEvidenceUploadSessionModel.uuid == session_id,
@@ -245,7 +269,13 @@ class EvidenceUploadService:
         session = await self.db.scalar(stmt)
         if session is None:
             raise self._error("证据上传会话不存在", RET.NOT_FOUND)
-        await self._ensure_project_member(session.project_id, tenant_id, member_id, user_id)
+        await self._ensure_project_member(
+            session.project_id,
+            tenant_id,
+            member_id,
+            user_id,
+            require_writable=require_writable,
+        )
         return session
 
     async def _mark_expired(self, session: BizEvidenceUploadSessionModel, message: str = "上传会话已过期") -> None:
@@ -283,7 +313,7 @@ class EvidenceUploadService:
                 await asyncio.to_thread(self._unlink, item.temp_path)
 
     async def create(self, data: EvidenceUploadInitSchema) -> EvidenceUploadSessionOutSchema:
-        tenant_id, user_id = await self._identity_for_project(data.project_id)
+        tenant_id, user_id = await self._identity_for_project(data.project_id, require_writable=True)
         ext = PurePath(data.filename).suffix.lower()
         max_size = settings.EVIDENCE_PHOTO_MAX_SIZE if ext in {".jpg", ".jpeg"} else settings.EVIDENCE_VIDEO_MAX_SIZE
         if data.file_size > max_size:
@@ -350,7 +380,7 @@ class EvidenceUploadService:
         chunk_sha256: str,
         stream: AsyncIterable[bytes],
     ) -> EvidenceUploadSessionOutSchema:
-        session = await self._get(session_id, lock=True)
+        session = await self._get(session_id, lock=True, require_writable=True)
         if session.status not in {"uploading", "failed"}:
             raise self._error("当前会话状态禁止写入分片", RET.CONFLICT)
         if self._expired(session.expires_at):
@@ -413,7 +443,7 @@ class EvidenceUploadService:
         return await self._out(session)
 
     async def complete(self, session_id: str) -> EvidenceUploadSessionOutSchema:
-        session = await self._get(session_id, lock=True)
+        session = await self._get(session_id, lock=True, require_writable=True)
         if session.status == "done":
             return await self._out(session)
         started_at = self._now()
@@ -534,7 +564,7 @@ class EvidenceUploadService:
                     await remote_db.commit()
                 else:
                     await remote_db.rollback()
-                raise self._error("证据远端固化失败，请重试") from exc
+                raise self._error("证据远端固化失败，请重试", RET.BAD_GATEWAY) from exc
 
             temp_path = remote_session.temp_path
             done = await remote_db.execute(

@@ -2,6 +2,7 @@ import { http } from '@/http'
 
 const EVIDENCE_MULTIPART_BASE = '/mp/evidence/multipart'
 export const EVIDENCE_CHUNK_TIMEOUT_MS = 60_000
+export const EVIDENCE_COMPLETE_TIMEOUT_MS = 15 * 60 * 1000
 
 export type EvidenceMultipartStatus = 'uploading' | 'remote_uploading' | 'done' | 'failed' | 'aborted' | 'expired'
 
@@ -63,7 +64,7 @@ export const EvidenceMultipartAPI = {
 
   complete(sessionId: string) {
     return http.Post<EvidenceMultipartSession>(`${EVIDENCE_MULTIPART_BASE}/${encodeURIComponent(sessionId)}/complete`, undefined, {
-      meta: { silent: true },
+      meta: { silent: true, timeout: EVIDENCE_COMPLETE_TIMEOUT_MS },
     })
   },
 
