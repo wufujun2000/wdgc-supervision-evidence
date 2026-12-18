@@ -1,31 +1,31 @@
 # 第三方专家评审会话交接指针（CURRENT）
 
 > **维护归属**：仅限**第三方专家评审团队 Agent** 覆写更新（技术侧严禁修改）｜**定位**：非权威导读指针（唯一真值认协同仓 `baseline/`、`STATUS.md` 与工程仓 `docs/01-review-reports/`）。  
-> **最后更新**：2026-12-15（工程仓 `main` 基于 `8b2f7f9` 完成 `T-0019` 分支 `fe8bc4c` 独立复核并放行合入 ／ 协同仓 `main` 水位 `e3c66f4`）
+> **最后更新**：2026-12-18（完成 `T-0024` 独立复核并出具 `Request Changes`；协同仓 `STATUS.md` 刷新同步；工程仓 `main` 水位 `89dfedf` ＋ 本次报告）
 
 ---
 
 ## 1. 当前双仓水位与评审水线
 
-- **工程仓 `main`**：`8b2f7f9`（及紧随本次 `T-0019` 复核报告与交接指针提交；**待技术团队合入 `origin/feat/b2-backend-precursor @ fe8bc4c`**）
-  - **`T-0019`（`fe8bc4c`）独立复核通过（`Approve with Minor Comments`）**：技术侧已落地 7 项 `DELEGABLE_PERMISSIONS` 扩展与 `PLATFORM_OWNER_TRANSFER_PERMISSION` 对齐、租户审计查询 `GET /tenant/audit-logs`、`node_ext` 切换至 `tenant_node_ext_manage` 与 `T-06` 读权限收紧、`P1-02` 双向域隔离（`RoleService`＋3 平台路由全挂载）、`P2-01` `relock` 锁内 `changed` 去重审计、`E-01`/`E-02`/`E-05` 门禁与空白 `pending` 节点作废接口、`/system/auth/mp-password-login`（`channel="mp"`＋7 天 `S-05` TTL）、`project_node` 500 字上限与 `rectify_deadline` 东八区归一化、`biz_project` 9 字段档案单头迁移 `c5d6e7f8a9b0`（严守 `L-02`）及基线版本 `archive_version` 接口。专家隔离实跑 `alembic heads` 单头 `c5d6e7f8a9b0`、B6 `--check` 零漂移、Ruff 34 文件全绿、13 组核心回归 **`227 passed, 0 failed, 0 skipped`（229.35s）**（真实 MySQL 8.0 与真机 `code2session` 边界已标注）；登记 **3 P1**（`P1-01` B3 必挂 `require_mp_channel` 至 `/submit`·`/rectify-close`·上传接口并接 `biz_evidence_media` 拦作废；`P1-02` 负责人拍板 B2 按 `P-TEN-08` 放宽 `list_reviews` `SP` 所绑类别批注只读；`P1-03` `RoleService` 加 `cleared_tenant_context()` 与角色码大写归一）与 **3 P2**（含 `P2-01` 维持 `source == "tenant"` 审计边界），按 Zero-Drop 挂载至 **`T-0015` DoD**。已将看板 `T-0019` 转回 `技术团队` 合入 `main` 并刷新 `STATUS.md`。
-- **协同仓 `main`**：`e3c66f4`（Tag `handoff/00-prd-v3.0-master-text-v1.0` 指向 `b15f9a2`）
-  - **PRD 文本轨已彻底封板，双端原型分轨推进中**：专家 `r3-20261213-expert.md`（`7d37eb4` `Approve`）与技术打标（`9099669`）已收口 `T-0020`；PC 原型 B1 工程体检（`T-0023` · `r3-20261213-tech.md` `e3c66f4`）6 条避坑建议已同步产品 `T-0021`，当前 `T-0021`（PC B2~B3）与 `T-0022`（小程序 B4~B5）由产品团队推进中。
+- **工程仓 `main`**：`89dfedf`（含 `90a8518` `T-0019` 合入并关单 + `89dfedf` 雨云 ROS 对象锁实测 + 本次 `T-0024` 独立复核报告）
+  - **`T-0024`（`origin/feat/t0018-double-layer-upload @ 37ad3f3`）独立复核裁定 `Request Changes`**：双层分片架构（客户端 2MiB → 私有聚合 `0700`/`0600` → 5MiB S3 Multipart + `VersionId` + `LegalHold=ON`）、15 分钟最终化租约、两段独立迁移（`d6e7f8a9b0c1` → `e7f8a9b0c1d2`）及真实 ROS 20/20 证据核心正确；专家隔离实跑 `tech_self_check` PASS、`alembic` 全链升降级往返 PASS、后端 `27 passed`、移动端 `vitest 19 passed` + `vue-tsc` + `eslint` PASS，但检出 **3 P0**（`B-01` `OperationLogRoute` 与 `PUT /chunks` 流式冲突及幂等绕过流控、`B-02` `complete()` 10s 超时与 409 状态机跨端契约断裂、`B-03` `Promise.withResolvers` 旧基础库崩溃风险）及 **2 项负责人要求本轮并修 P1**（`P1-01` `BizProjectModel.status == IN_SUPERVISION` 写门禁、`P1-03` JPEG 尾 64KB 窗口校验）。
+  - **2026-12-18 负责人拍板同步**：`P1-02` 采用**选项 A（物理解耦）**——底层 S3 保持纯 ASCII 键（`evidence/{tenant_id}/{project_id}/{session_uuid}{ext}`），业务表存 `B304` 逻辑路径且导出按 `B304` 六段目录组织（后续入 `ADR-004` / `T-0015` 同步微调 `ADR-002` 与 `RULE-03`）；一期**放弃阿里云 OSS 对照，方向锁定雨云 ROS**（`T-0018` 仍保持 `进行中`）。
+- **协同仓 `main`**：`a97d21f`（含 `handoff/00-prd-v3.0-master-text-v1.0 @ b15f9a2` 与 **`handoff/tenant-web-prototype-v1.0 @ 4d67265`**，PC 14 页双审放行并冻结交接；本次同步刷新 `STATUS.md`）
 
 ## 2. 下一会话必读入口（5 个）
 
-1. 双仓规则与禁读红线：[`工程仓 AGENTS.md`](../../../AGENTS.md)（第 6/7/8 条）＋ [`协同仓 AGENTS.md`](../../../../wdgc-supervision-evidence-collab/AGENTS.md)（含第 9 节双层表达规范；默认禁读 `reference-materials/`、`reviews/*/_archive/`、`docs/02-prd/`、`docs/06-collaboration/`、`docs/01-review-reports/_archive/`、`docs/04-baseline-data/_archive/` 与 `docs/99-session-handoff/tech/`）
-2. **最新最高口径与主需求**：[`DEC-005`](../../../../wdgc-supervision-evidence-collab/baseline/decisions/DEC-005-一期履职留痕业务边界与口径总定调.md) ＋ [`RULE-01 v1.2`](../../../../wdgc-supervision-evidence-collab/baseline/domain-rules/01-租户身份与权限体系口径.md) ＋ 新版 [`RULE-03`](../../../../wdgc-supervision-evidence-collab/baseline/domain-rules/03-PRD第6章数据规范与存储契约（B6定稿只读副本）.md) ＋ [`00-prd-v3.0-master.md`](../../../../wdgc-supervision-evidence-collab/product/prd/00-prd-v3.0-master.md)（文本冻结标签 `handoff/00-prd-v3.0-master-text-v1.0 @ b15f9a2`）
+1. 双仓规则与禁读红线：[`工程仓 AGENTS.md`](../../../AGENTS.md)（第 6/7/8 条）＋ [`协同仓 AGENTS.md`](../../../../wdgc-supervision-evidence-collab/AGENTS.md)（默认禁读 `reference-materials/`、`reviews/*/_archive/`、`docs/02-prd/`、`docs/06-collaboration/`、`docs/01-review-reports/_archive/`、`docs/04-baseline-data/_archive/` 与 `docs/99-session-handoff/tech/`）
+2. **最新最高口径与主需求**：[`DEC-005`](../../../../wdgc-supervision-evidence-collab/baseline/decisions/DEC-005-一期履职留痕业务边界与口径总定调.md) ＋ [`RULE-01 v1.2`](../../../../wdgc-supervision-evidence-collab/baseline/domain-rules/01-租户身份与权限体系口径.md) ＋ 新版 [`RULE-03`](../../../../wdgc-supervision-evidence-collab/baseline/domain-rules/03-PRD第6章数据规范与存储契约（B6定稿只读副本）.md) ＋ [`00-prd-v3.0-master.md`](../../../../wdgc-supervision-evidence-collab/product/prd/00-prd-v3.0-master.md)
 3. 协同仓看板与跨团队任务台：[`STATUS.md`](../../../../wdgc-supervision-evidence-collab/STATUS.md)、飞书跨团队任务看板（`app_token: NXPmwH8t4iiMyjkgCPOclmG0njf` / `table_id: tblGw76nydMg7tTv`）、`task-board-protocol.md §4.5/§4.6`
-4. **工程仓现行评审索引与最新复核报告**：[`docs/01-review-reports/README.md`](../../01-review-reports/README.md) ＋ [`E-review-t0019-b2-backend-precursor-2026-12-14.md`](../../01-review-reports/E-review-t0019-b2-backend-precursor-2026-12-14.md) ＋ [`E-review-t0009-tech-debt-and-relock-2026-12-09.md`](../../01-review-reports/E-review-t0009-tech-debt-and-relock-2026-12-09.md)
-5. 双端原型评审入口：`reviews/00-prd-v3.0-master/`（待 `T-0021` PC 端与 `T-0022` 移动端分轨送审）
+4. **工程仓最新复核报告**：[`docs/01-review-reports/README.md`](../../01-review-reports/README.md) ＋ [`E-review-t0018-double-layer-upload-2026-12-18.md`](../../01-review-reports/E-review-t0018-double-layer-upload-2026-12-18.md) ＋ [`E-review-t0019-b2-backend-precursor-2026-12-14.md`](../../01-review-reports/E-review-t0019-b2-backend-precursor-2026-12-14.md)
+5. 移动端原型评审入口：`reviews/00-prd-v3.0-master/`（待 `T-0022` 移动端 B4~B5 送审）
 
 ## 3. 当前高优未闭环待办（4 条主线，含上线前一票否决门禁）
 
-1. **分轨复核双端交互原型（`T-0021` PC B1~B3 / `T-0022` 移动 B4~B5）**：待产品按分轨交付铁律送审协同仓 `product/prototype/{pc,mobile}`，复核 Zero-Drop 交互收口（`M-01`/`L-01`/`L-02`）与技术 B1 体检建议（`T-B1-01`~`06`）后触发原型冻结 `handoff/` 标签。
-2. **跟踪 `T-0015`（B2/B3 总攻预备卡）与 `T-0018`（OSS vs ROS WORM 选型）**：重点追踪 `T-0019` 挂载的 `P1-01`~`P1-03`、`P2-01`~`P2-03`（含 `P1-01` `require_mp_channel` 补挂 `/submit`·`/rectify-close` 及 `P1-02` `list_reviews` `SP` 放宽只读），以及对象存储两段 WORM 选型与 `T-0010` 微信真机 `code2session` / D-04 实拍 PoC。
-3. **跟踪 `T-0019` 收口与 `STATUS.md` 同步**：确认技术团队将 `fe8bc4c` 合入工程仓 `main` 并把 6 项 P1/P2 并入 `T-0015` DoD 后关单。
-4. **`G-01` 正式上线前一票否决门禁（`T-0011`，防遗忘常驻）**：测试期允许 `v0.9-test-sa` 起步且 `409` 未标强门禁不松动；正式生产上线前须核验 215 条 `min_duty_role` 人工定标并由项目负责人签认发布正式基线。
+1. **复验 `T-0024` 返修与跟踪 `T-0018` 定案**：待技术团队修复 `B-01`~`B-03`、`P1-01`、`P1-03` 后快速复验放行并按 Zero-Drop 挂载 `P1-02`（选项 A）与 `P2-01`~`P2-04`；后续跟踪 `T-0018` 补齐雨云 ROS 实例级高权防删边界、套餐成本估算与 `ADR-004`。
+2. **复核移动端交互原型（`T-0022` 移动 B4~B5）**：PC 原型轨已冻结 `handoff/tenant-web-prototype-v1.0 @ 4d67265`，待产品推送移动端原型后按分轨机制复核并触发原型冻结标签。
+3. **跟踪 `T-0015`（B2/B3 总攻预备卡）与 `T-0010`（微信真机 PoC）**：核查 `T-0015` 承接的 `T-0009`、`T-0019`、`T-0026`（PC 原型 8 项）、`T-0024` 后续衔接项，以及 `T-0010` 真机实拍（含多机型 JPEG 尾字节实测）落地情况。
+4. **`G-01` 正式上线前一票否决门禁（`T-0011`，防遗忘常驻）**：正式生产上线前须核验 215 条 `min_duty_role` 人工定标并由项目负责人签认发布正式基线。
 
 ## 4. 本机 / 运行环境注意事项
 
