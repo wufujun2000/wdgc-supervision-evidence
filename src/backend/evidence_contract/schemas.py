@@ -89,7 +89,7 @@ class MediaEvidenceMeta(BaseModel):
     sha256: str = Field(alias="B301", description="原始文件 SHA256（64 位小写十六进制）")
     attested_at: datetime = Field(alias="B302", description="平台存证时间戳（UTC 毫秒，服务端固化）")
     uploader_emp_no: str = Field(alias="B303", min_length=1, max_length=32, description="上传操作人工号")
-    storage_path: str = Field(alias="B304", min_length=1, max_length=512, description="原始文件存储路径（对象键）")
+    storage_path: str = Field(alias="B304", min_length=1, max_length=512, description="原始文件逻辑归档路径（不直接作为云端物理对象键）")
 
     # ── DEC-005 留存与场景判定辅助标志（无 B 别名）───────────────────
     attach_tag: AttachTag | None = Field(default=None, exclude=True, description="文件名附加标识(QZ/GZ/HW/LZ/YJ/JC)")
@@ -206,7 +206,7 @@ class MediaEvidenceMeta(BaseModel):
         # 1. B002↔B004 同构：T-00 只能配 00；A-册-序/A-册-E序 册号必须映射所属类别
         check_node_category_consistency(self.node_code, self.category_code)
 
-        # 2. B304 对象键防注入、六段拓扑与元数据逐段一致性
+        # 2. B304 逻辑归档路径防注入、六段拓扑与元数据逐段一致性
         path = self.storage_path
         segments = path.split("/")
         if path.startswith("/") or "\\" in path or any(seg in {"", ".", ".."} for seg in segments):

@@ -103,6 +103,15 @@ def test_check_captures_regex_change(monkeypatch) -> None:
 
 
 
+def test_b304_logical_path_is_decoupled_from_physical_object_key() -> None:
+    """ADR-004：B304 保持六段逻辑路径，云端物理键只能由服务端另行生成。"""
+    content = ARTIFACT_PATH.read_text(encoding="utf-8")
+    assert "6 段业务逻辑归档相对路径" in content
+    assert "B304 不直接作为云端物理对象键" in content
+    assert "evidence/{tenant_id}/{project_id}/{session_uuid}{ext}" in content
+    assert "6 段对象存储相对对象键" not in content
+
+
 def test_check_mode_exit_codes(tmp_path: Path, monkeypatch) -> None:
     """--check：一致时退出 0；篡改生成物后退出 1（CI 可用）。"""
     monkeypatch.setattr(GENERATOR, "OUTPUT_PATH", ARTIFACT_PATH)
