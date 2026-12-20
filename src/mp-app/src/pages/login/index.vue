@@ -22,7 +22,7 @@ const sliderCaptchaRef = ref<{ reset?: () => void }>()
 const loading = ref(false)
 const userStore = useUserStore()
 const configStore = useConfigStore()
-const { wxLogin, wxPhoneLogin, wxBindAndLogin } = useWxLogin()
+const { wxLogin, wxPhoneLogin, wxBindAndLogin, wxPasswordLogin } = useWxLogin()
 const redirect = ref('/pages/index/index')
 
 /** 规范化 BASE_URL（保证以 / 结尾），用于拼接静态资源路径：H5 下避免 base '/app' 拼出 /appstatic/xxx */
@@ -173,7 +173,9 @@ onLoad((options) => {
     redirect.value = from
   }
   restoreRememberedUser()
+  // #ifndef MP-WEIXIN
   getLoginCaptcha()
+  // #endif
   // 拉取系统参数（品牌区 logo/标题/副标题），幂等 + 本地持久化缓存
   configStore.getConfig()
 })
@@ -196,7 +198,12 @@ async function handleSubmit() {
       loading.value = false
       return
     }
+    // #ifdef MP-WEIXIN
+    await wxPasswordLogin(loginFormData.username, loginFormData.password)
+    // #endif
+    // #ifndef MP-WEIXIN
     await userStore.login(loginFormData)
+    // #endif
     // 登录成功后处理记住密码：仅存储用户名，不存储密码
     if (loginFormData.remember) {
       Storage.set(REMEMBER_ME_KEY, { username: loginFormData.username, remember: true })

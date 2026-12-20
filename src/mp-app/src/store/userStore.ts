@@ -101,6 +101,11 @@ export const useUserStore = defineStore('appUserInfo', {
       return this.handleLogin(() => AuthAPI.login(data), '账号密码')
     },
 
+    // 微信小程序专用账密登录（code2session + 账密校验，签发 channel=mp）
+    async mpPasswordLogin(data: { code: string, username: string, password: string }): Promise<LoginResult> {
+      return this.handleLogin(() => AuthAPI.mpPasswordLogin(data), '小程序账密')
+    },
+
     // 微信小程序登录（code → 后端换 token）
     async wxLogin(data: { code: string, nickname?: string, avatar?: string }): Promise<LoginResult> {
       return this.handleLogin(() => AuthAPI.wxLogin(data), '微信')

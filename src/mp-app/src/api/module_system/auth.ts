@@ -89,6 +89,15 @@ const AuthAPI = {
   },
 
   /**
+   * 微信小程序专用账密登录：先由后端核验 wx.login code，再校验账密并签发 channel=mp 会话。
+   */
+  mpPasswordLogin(data: MpPasswordLoginData): Promise<LoginResult> {
+    return http.Post(`${AUTH_BASE_URL}/mp-password-login`, data, {
+      meta: { ignoreAuth: true, authRole: 'login' },
+    })
+  },
+
+  /**
    * 微信小程序登录
    * 前端通过 uni.login 获取 code，后端调用 code2Session 换取 openid 后返回 JWT
    * @param data 微信登录数据
@@ -187,6 +196,13 @@ export interface WxPhoneLoginData {
 
 /** 微信 openid 账密绑定参数 */
 export interface WxBindData {
+  code: string
+  username: string
+  password: string
+}
+
+/** 微信小程序专用账密登录数据（不建立 openid 绑定） */
+export interface MpPasswordLoginData {
   code: string
   username: string
   password: string

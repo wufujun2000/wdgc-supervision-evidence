@@ -11,7 +11,7 @@
  *    真机 readFile 分片读取与 raw ArrayBuffer 请求仍需实机验证。
  */
 
-import type { EvidenceUploadOptions, EvidenceUploadTask } from './evidenceUpload'
+import type { EvidenceUploadOptions, EvidenceUploadProgress, EvidenceUploadResult, EvidenceUploadTask } from './evidenceUpload'
 import { EVIDENCE_CHUNK_SIZE_BYTES, uploadEvidenceFile } from './evidenceUpload'
 
 export const EVIDENCE_CAPTURE_LIMITS = {
@@ -40,10 +40,73 @@ export interface CapturedPhotoItem {
 
 export interface CapturedVideoResult {
   tempFilePath: string
+  /** 压缩前成片体积，用于在真机记录 compressVideo 压缩率。 */
+  originalSize: number
   size: number
   duration: number
   compressed: boolean
   shouldChunkUpload: boolean
+}
+
+export type EvidencePocUploadState = 'idle' | 'ready' | 'uploading' | 'interrupted' | 'cancelled' | 'done'
+
+export interface EvidencePocSummaryParams {
+  capturedAt?: string
+  summaryCreatedAt: string
+  device: string
+  network: string
+  projectId: number | null
+  media?: 'photo' | 'video'
+  file?: CapturedPhotoItem | CapturedVideoResult
+  location: {
+    status: 'untested' | 'success' | 'failed'
+    accuracyMeters?: number
+  }
+  upload?: EvidenceUploadResult
+  uploadState: EvidencePocUploadState
+  progress: EvidenceUploadProgress
+}
+
+/** 仅导出实测白名单字段；原始异常、临时路径、经纬度与凭证不得进入剪贴板。 */
+export function buildEvidencePocSummary(params: EvidencePocSummaryParams) {
+  const video = params.media === 'video' && params.file && 'originalSize' in params.file
+    ? params.file
+    : undefined
+  return {
+    task: 'T-0010',
+    capturedAt: params.capturedAt ?? null,
+    summaryCreatedAt: params.summaryCreatedAt,
+    device: params.device,
+    network: params.network,
+    projectId: params.projectId,
+    media: params.media ?? null,
+    file: params.file
+      ? {
+          originalSize: video?.originalSize ?? params.file.size,
+          finalSize: params.file.size,
+          duration: video?.duration ?? null,
+          compressed: video?.compressed ?? null,
+          compressionRatio: video && video.originalSize > 0 ? video.size / video.originalSize : null,
+        }
+      : null,
+    location: {
+      status: params.location.status,
+      accuracyMeters: params.location.accuracyMeters ?? null,
+    },
+    upload: params.upload
+      ? {
+          remoteKey: params.upload.remoteKey,
+          remoteVersionId: params.upload.remoteVersionId,
+          legalHoldStatus: params.upload.legalHoldStatus,
+        }
+      : null,
+    progress: {
+      state: params.uploadState,
+      received: params.progress.received,
+      total: params.progress.total,
+      percent: params.progress.percent,
+    },
+  }
 }
 
 /** 实拍结果统一走证据分片接口；5MiB 阈值只用于展示提示，不切换上传通道。 */
@@ -190,6 +253,7 @@ export function captureVideoFromCamera(options?: {
       }
       resolve({
         tempFilePath: processed.tempFilePath,
+        originalSize: rawSize,
         size: processed.size,
         duration: duration || maxDuration,
         compressed: processed.compressed,

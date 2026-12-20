@@ -50,6 +50,9 @@ const groups = [
     items: [
       { icon: 'message', titleKey: 'common.nav.aiChat', name: 'work-chat' },
       { icon: 'robot', titleKey: 'common.nav.aiModels', name: 'work-ai-models' },
+      // #ifdef MP-WEIXIN
+      { icon: 'camera', titleKey: 'work.evidencePoc', name: 'evidence-poc' },
+      // #endif
     ],
   },
 ]

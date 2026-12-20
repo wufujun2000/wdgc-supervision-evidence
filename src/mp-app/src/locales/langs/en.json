@@ -367,6 +367,7 @@
     "shareTitle": "FastapiAdmin Workbench - Notices / Tickets / AI",
     "businessCenter": "Business Center",
     "devTools": "Developer Tools",
+    "evidencePoc": "On-device Evidence PoC",
     "nameFallback": "FastapiAdmin",
     "roleFallback": "Super Admin",
     "searchPlaceholder": "Search modules",

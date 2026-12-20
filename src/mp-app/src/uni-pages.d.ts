@@ -11,6 +11,7 @@ type _LocationUrl =
   "/pages/login/forget/index" |
   "/pages/login/register/index" |
   "/subPages/about/index" |
+  "/subPages/evidence-poc/index" |
   "/subPages/setting/index" |
   "/subPages/module_ai/ai-models/index" |
   "/subPages/module_ai/chat/index" |

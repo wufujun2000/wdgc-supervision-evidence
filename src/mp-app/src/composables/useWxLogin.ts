@@ -95,9 +95,27 @@ export function useWxLogin() {
     // #endif
   }
 
+  /**
+   * 微信小程序专用账密登录：每次获取新的 login code，不建立 openid 绑定。
+   */
+  async function wxPasswordLogin(account: string, password: string): Promise<void> {
+    // #ifdef MP-WEIXIN
+    const { code } = await uni.login({ provider: 'weixin' })
+    if (!code)
+      throw new Error(t('login.wxAuthFailed'))
+
+    await userStore.mpPasswordLogin({ code, username: account, password })
+    // #endif
+
+    // #ifndef MP-WEIXIN
+    uni.showToast({ title: t('login.wxOnly'), icon: 'none' })
+    // #endif
+  }
+
   return {
     wxLogin,
     wxPhoneLogin,
     wxBindAndLogin,
+    wxPasswordLogin,
   }
 }

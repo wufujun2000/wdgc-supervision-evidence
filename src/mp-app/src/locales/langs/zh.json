@@ -367,6 +367,7 @@
     "shareTitle": "FastapiAdmin 工作台 - 通知公告 / 工单管理 / AI 助手",
     "businessCenter": "业务中心",
     "devTools": "开发者工具",
+    "evidencePoc": "真机证据 PoC",
     "nameFallback": "FastapiAdmin",
     "roleFallback": "超级管理员",
     "searchPlaceholder": "搜索模块功能",

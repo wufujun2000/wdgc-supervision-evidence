@@ -136,6 +136,14 @@
         },
         // #endif
         {
+          "path": "evidence-poc/index",
+          "type": "page",
+          "name": "evidence-poc",
+          "style": {
+            "navigationBarTitleText": "真机证据 PoC"
+          }
+        },
+        {
           "path": "module_ai/ai-models/index",
           "type": "page",
           "name": "work-ai-models",

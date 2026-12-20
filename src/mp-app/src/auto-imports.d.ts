@@ -15,6 +15,7 @@ declare global {
   const acceptHMRUpdate: typeof import('pinia')['acceptHMRUpdate']
   const asyncComputed: typeof import('@vueuse/core')['asyncComputed']
   const autoResetRef: typeof import('@vueuse/core')['autoResetRef']
+  const buildEvidencePocSummary: typeof import('./utils/evidenceCapture')['buildEvidencePocSummary']
   const capturePhotoFromCamera: typeof import('./utils/evidenceCapture')['capturePhotoFromCamera']
   const captureVideoFromCamera: typeof import('./utils/evidenceCapture')['captureVideoFromCamera']
   const clampVideoDuration: typeof import('./utils/evidenceCapture')['clampVideoDuration']
@@ -384,6 +385,7 @@ declare module 'vue' {
     readonly acceptHMRUpdate: UnwrapRef<typeof import('pinia')['acceptHMRUpdate']>
     readonly asyncComputed: UnwrapRef<typeof import('@vueuse/core')['asyncComputed']>
     readonly autoResetRef: UnwrapRef<typeof import('@vueuse/core')['autoResetRef']>
+    readonly buildEvidencePocSummary: UnwrapRef<typeof import('./utils/evidenceCapture')['buildEvidencePocSummary']>
     readonly capturePhotoFromCamera: UnwrapRef<typeof import('./utils/evidenceCapture')['capturePhotoFromCamera']>
     readonly captureVideoFromCamera: UnwrapRef<typeof import('./utils/evidenceCapture')['captureVideoFromCamera']>
     readonly clampVideoDuration: UnwrapRef<typeof import('./utils/evidenceCapture')['clampVideoDuration']>
