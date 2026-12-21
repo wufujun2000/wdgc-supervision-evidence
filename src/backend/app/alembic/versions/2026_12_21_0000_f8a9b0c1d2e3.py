@@ -66,6 +66,8 @@ def _chunk_columns() -> list[tuple[str, sa.types.TypeEngine, bool, str]]:
 
 
 def _alter_comments(table_name: str, columns: list[tuple[str, sa.types.TypeEngine, bool, str]], *, remove: bool) -> None:
+    if op.get_bind().dialect.name == "sqlite":
+        return
     for column_name, existing_type, nullable, comment in columns:
         options = {"autoincrement": True} if column_name == "id" else {}
         op.alter_column(
