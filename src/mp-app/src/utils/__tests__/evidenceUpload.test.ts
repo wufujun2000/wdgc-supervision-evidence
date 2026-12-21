@@ -185,6 +185,24 @@ describe('evidenceUpload', () => {
     expect(storage.values.size).toBe(0)
   })
 
+  it('hashes WeChat ArrayBuffer values whose constructor differs from the global constructor', async () => {
+    const { bytes, api, reader, dependencies, options } = fixture()
+    reader.read.mockImplementation(async (_filePath, position, length) => {
+      const chunk = bytes.slice(position, position + length)
+      Object.defineProperty(chunk.buffer, 'constructor', { value: class WeChatArrayBuffer {} })
+      return chunk.buffer as ArrayBuffer
+    })
+
+    await uploadEvidenceFile(options, dependencies)
+
+    expect(api.initParams[0].sha256).toBe(digest(bytes))
+    expect(api.uploaded.map(chunk => chunk.sha256)).toEqual([
+      digest(bytes.slice(0, 4)),
+      digest(bytes.slice(4, 8)),
+      digest(bytes.slice(8, 10)),
+    ])
+  })
+
   it('resumes from server received_chunks and skips already confirmed chunks', async () => {
     const { bytes, api, reader, storage, dependencies, options } = fixture()
     const fileSha = digest(bytes)

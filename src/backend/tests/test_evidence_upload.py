@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request as StarletteRequest
 
@@ -172,7 +172,7 @@ async def env(test_client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
             raise CustomException(msg="wrong node")
         return await self.db.get(StorageNodeModel, ids.node_id)
 
-    monkeypatch.setattr(StorageNodeService, "get_active_source", _active_source)
+    monkeypatch.setattr(StorageNodeService, "get_active_source_for_evidence", _active_source)
     return ids
 
 
@@ -221,6 +221,40 @@ async def _put_all(db: AsyncSession, env, session_id: str, payload: bytes) -> No
     for index, offset in enumerate(range(0, len(payload), CHUNK)):
         part = payload[offset : offset + CHUNK]
         await service.put_chunk(session_id, index, _sha(part), _stream(part))
+
+
+async def test_evidence_source_is_shared_with_project_member_but_not_management_crud(test_client: TestClient) -> None:
+    """管理员创建的默认源可被项目成员用于证据上传，管理 CRUD 的数据范围不放宽。"""
+    del test_client
+    suffix = uuid.uuid4().hex
+    async with async_db_session() as db, db.begin():
+        admin = UserModel(username=f"admin-{suffix}", password="x", name="存储管理员", is_superuser=True)
+        member = UserModel(username=f"member-{suffix}", password="x", name="项目成员")
+        db.add_all([admin, member])
+        await db.flush()
+        await db.execute(update(StorageNodeModel).values(is_default=False))
+        node = StorageNodeModel(
+            name=f"shared-s3-{suffix}",
+            protocol="s3",
+            port=443,
+            bucket="evidence-test",
+            endpoint="https://example.invalid",
+            multipart_part_size=50,
+            multipart_concurrency=6,
+            multipart_memory_budget=512,
+            is_default=True,
+            status=0,
+            created_id=admin.id,
+        )
+        db.add(node)
+        await db.flush()
+
+        service = StorageNodeService(_auth(member.id), db)
+        with pytest.raises(CustomException, match="未配置可用的存储源"):
+            await service.get_active_source()
+
+        assert (await service.get_active_source_for_evidence()).id == node.id
+        assert (await service.get_active_source_for_evidence(node.id)).id == node.id
 
 
 async def test_chunk_sizes_out_of_order_idempotency_and_private_response(env) -> None:

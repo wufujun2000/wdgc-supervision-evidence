@@ -202,7 +202,7 @@ async function hashWholeFile(
   const hash = sha256.create()
   for (let position = 0; position < options.fileSize; position += chunkSize) {
     const length = Math.min(chunkSize, options.fileSize - position)
-    hash.update(await readChunk(reader, options.filePath, position, length, control))
+    hash.update(new Uint8Array(await readChunk(reader, options.filePath, position, length, control)))
   }
   return hash.hex()
 }
@@ -378,7 +378,7 @@ async function executeEvidenceUpload(
     const position = index * chunkSize
     const length = Math.min(chunkSize, options.fileSize - position)
     const chunk = await readChunk(reader, options.filePath, position, length, control)
-    const chunkSha = sha256.create().update(chunk).hex()
+    const chunkSha = sha256.create().update(new Uint8Array(chunk)).hex()
     let conflictRefreshes = 0
 
     while (!received.has(index)) {

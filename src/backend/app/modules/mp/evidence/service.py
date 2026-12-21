@@ -322,7 +322,7 @@ class EvidenceUploadService:
             raise self._error("ContentType 与证据文件扩展名不匹配")
 
         await self._cleanup_expired(tenant_id)
-        source = await StorageNodeService(self.auth, self.db).get_active_source()
+        source = await StorageNodeService(self.auth, self.db).get_active_source_for_evidence()
         if StorageProtocol(source.protocol) is not StorageProtocol.S3:
             raise self._error("默认存储节点不是 S3，无法固化证据")
 
@@ -526,7 +526,7 @@ class EvidenceUploadService:
             if remote_session.finalization_token != finalization_token:
                 raise self._error("证据最终化租约已被重新认领，请查询后重试", RET.CONFLICT)
             try:
-                source = await StorageNodeService(self.auth, remote_db).get_active_source(remote_session.storage_node_id)
+                source = await StorageNodeService(self.auth, remote_db).get_active_source_for_evidence(remote_session.storage_node_id)
                 if StorageProtocol(source.protocol) is not StorageProtocol.S3:
                     raise self._error("会话绑定的存储节点不是 S3")
                 config = StorageNodeService._build_config(source).model_copy(

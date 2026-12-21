@@ -1,8 +1,9 @@
 from typing import Any
 
-from sqlalchemy import ColumnElement, update
+from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.enums import RET
 from app.core.base_schema import AuthSchema, PageResultSchema
 from app.core.exceptions import CustomException
 from app.modules.task.storage.core.base import (
@@ -202,6 +203,34 @@ class StorageNodeService:
         if source:
             return source
         source = await self._crud().get(status=0)
+        if source:
+            return source
+        raise CustomException(msg="未配置可用的存储源，请先在存储源管理中创建")
+
+    async def get_active_source_for_evidence(self, source_id: int | None = None) -> StorageNodeModel:
+        """证据内部链路读取共享存储源，不套用管理页面的创建人数据范围。
+
+        节点仍由平台管理权限统一配置；项目成员只能在上传/固化证据时间接使用，
+        不能通过本方法枚举、修改或测试节点。管理 CRUD 继续使用 get_active_source 的权限过滤。
+        """
+        conditions = [StorageNodeModel.is_deleted.is_(False)]
+        if source_id is not None:
+            source = (
+                await self.db.execute(select(StorageNodeModel).where(*conditions, StorageNodeModel.id == source_id))
+            ).scalars().first()
+            if source is None:
+                raise CustomException(msg="该存储源不存在", code=RET.NOT_FOUND.code)
+            if source.status == 1:
+                raise CustomException(msg="该存储源已停用")
+            return source
+
+        enabled = [*conditions, StorageNodeModel.status == 0]
+        source = (
+            await self.db.execute(select(StorageNodeModel).where(*enabled, StorageNodeModel.is_default.is_(True)))
+        ).scalars().first()
+        if source:
+            return source
+        source = (await self.db.execute(select(StorageNodeModel).where(*enabled))).scalars().first()
         if source:
             return source
         raise CustomException(msg="未配置可用的存储源，请先在存储源管理中创建")

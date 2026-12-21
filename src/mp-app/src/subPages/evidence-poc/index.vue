@@ -35,6 +35,8 @@ const compressionText = computed(() => {
   const file = currentVideo.value
   if (!file)
     return ''
+  if (!file.compressed && file.originalSize > 0 && file.originalSize <= 5 * 1024 * 1024)
+    return '原片≤5MiB，常规模式无需压缩'
   if (!file.compressed)
     return '未执行压缩或压缩不可用'
   if (file.originalSize <= 0)
@@ -112,7 +114,7 @@ async function handleVideo(maxDurationSec: 30 | 60) {
   resetCapture()
   busyAction.value = 'capture'
   try {
-    const file = await captureVideoFromCamera({ maxDurationSec, camera: 'back', compress: true })
+    const file = await captureVideoFromCamera({ maxDurationSec, camera: 'back', compress: true, forceCompress: true })
     currentFile.value = file
     capturedAt.value = new Date().toISOString()
     mediaKind.value = 'video'
@@ -290,6 +292,9 @@ refreshNetwork()
       </view>
       <view v-if="compressionText" class="evidence-poc__meta evidence-poc__meta--spaced">
         {{ compressionText }}
+      </view>
+      <view v-if="currentVideo?.compressionError" class="evidence-poc__error">
+        压缩失败：{{ currentVideo.compressionError }}
       </view>
     </view>
 

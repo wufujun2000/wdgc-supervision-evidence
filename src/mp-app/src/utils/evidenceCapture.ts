@@ -45,6 +45,8 @@ export interface CapturedVideoResult {
   size: number
   duration: number
   compressed: boolean
+  /** 仅用于当前页面诊断；白名单摘要不会导出该文本。 */
+  compressionError?: string
   shouldChunkUpload: boolean
 }
 
@@ -192,34 +194,68 @@ export function capturePhotoFromCamera(count = 1): Promise<CapturedPhotoItem[]> 
   })
 }
 
+function getWeixinFileSize(filePath: string, fallbackSize: number): Promise<number> {
+  if (typeof wx === 'undefined' || typeof wx.getFileSystemManager !== 'function')
+    return Promise.resolve(fallbackSize)
+
+  // 与上传器一致使用 ES6 Promise，兼容旧微信基础库。
+  return new Promise((resolve, reject) => {
+    wx.getFileSystemManager().stat({
+      path: filePath,
+      recursive: false,
+      success: (result) => {
+        const stats = result.stats
+        if (Array.isArray(stats) || !Number.isSafeInteger(stats.size) || stats.size <= 0) {
+          reject(new Error('微信 stat 未返回有效的视频字节数'))
+          return
+        }
+        resolve(stats.size)
+      },
+      fail: error => reject(new Error(`读取视频实际大小失败：${error.errMsg || 'stat 调用失败'}`)),
+    })
+  })
+}
+
 async function compressVideoIfSupported(
   src: string,
   originalSize: number,
-): Promise<{ tempFilePath: string, size: number, compressed: boolean }> {
-  const canCompress = typeof (uni as unknown as { compressVideo?: unknown }).compressVideo === 'function'
-  if (!canCompress || originalSize <= EVIDENCE_CAPTURE_LIMITS.CHUNK_UPLOAD_THRESHOLD_BYTES) {
+  forceCompress = false,
+): Promise<{ tempFilePath: string, size: number, compressed: boolean, compressionError?: string }> {
+  const canUseWx = typeof wx !== 'undefined' && typeof wx.compressVideo === 'function'
+  const canUseUni = typeof uni.compressVideo === 'function'
+  if ((!canUseWx && !canUseUni) || (!forceCompress && originalSize <= EVIDENCE_CAPTURE_LIMITS.CHUNK_UPLOAD_THRESHOLD_BYTES)) {
     return { tempFilePath: src, size: originalSize, compressed: false }
   }
+  // T-0024 B-03：保持 ES6 Promise 构造，禁止 withResolvers 以兼容旧微信基础库。
   return new Promise((resolve) => {
-    uni.compressVideo({
-      src,
-      quality: 'medium',
-      success: (res) => {
-        const rawCompressedKb = Number(res.size)
-        const compressedSize = Number.isFinite(rawCompressedKb) && rawCompressedKb > 0
-          ? rawCompressedKb * 1024
-          : originalSize
-        resolve({
-          tempFilePath: res.tempFilePath || src,
-          size: compressedSize,
-          compressed: true,
-        })
-      },
-      fail: () => {
-        // 部分 H5 / 模拟器不支持 compressVideo，降级为原文件（仍受 MAX_VIDEO_UPLOAD_BYTES 限制）
-        resolve({ tempFilePath: src, size: originalSize, compressed: false })
-      },
-    })
+    const onSuccess = (res: { tempFilePath: string, size: number | string }) => {
+      const rawCompressedKb = Number(res.size)
+      const compressedSize = Number.isFinite(rawCompressedKb) && rawCompressedKb > 0
+        ? rawCompressedKb * 1024
+        : originalSize
+      resolve({
+        tempFilePath: res.tempFilePath || src,
+        size: compressedSize,
+        compressed: true,
+      })
+    }
+    const onFail = (error?: { errMsg?: string }) => {
+      // 不支持或压缩失败时保留原文件；错误仅用于本页诊断，不进入实测摘要。
+      resolve({
+        tempFilePath: src,
+        size: originalSize,
+        compressed: false,
+        compressionError: error?.errMsg || 'compressVideo 调用失败',
+      })
+    }
+    if (canUseWx) {
+      const wxOptions = { src, quality: 'medium' as const, success: onSuccess, fail: onFail }
+      // 官方规定 quality 会忽略 bitrate/fps/resolution；当前类型包误将三者列为必填。
+      wx.compressVideo(wxOptions as unknown as Parameters<typeof wx.compressVideo>[0])
+    }
+    else {
+      uni.compressVideo({ src, quality: 'medium', success: onSuccess, fail: onFail })
+    }
   })
 }
 
@@ -230,10 +266,13 @@ export function captureVideoFromCamera(options?: {
   maxDurationSec?: number
   camera?: 'back' | 'front'
   compress?: boolean
+  /** PoC 专用：小文件也调用 compressVideo，以实测真实压缩率；常规业务保持阈值跳过。 */
+  forceCompress?: boolean
 }): Promise<CapturedVideoResult> {
   const maxDuration = clampVideoDuration(options?.maxDurationSec)
   const camera = options?.camera ?? 'back'
   const enableCompress = options?.compress !== false
+  const forceCompress = enableCompress && options?.forceCompress === true
 
   return new Promise((resolve, reject) => {
     const canChooseMedia = typeof (uni as unknown as { chooseMedia?: unknown }).chooseMedia === 'function'
@@ -243,9 +282,10 @@ export function captureVideoFromCamera(options?: {
         return
       }
       const processed = enableCompress
-        ? await compressVideoIfSupported(rawPath, rawSize)
+        ? await compressVideoIfSupported(rawPath, rawSize, forceCompress)
         : { tempFilePath: rawPath, size: rawSize, compressed: false }
-      if (processed.size > EVIDENCE_CAPTURE_LIMITS.MAX_VIDEO_UPLOAD_BYTES) {
+      const actualSize = await getWeixinFileSize(processed.tempFilePath, processed.size)
+      if (actualSize > EVIDENCE_CAPTURE_LIMITS.MAX_VIDEO_UPLOAD_BYTES) {
         reject(
           new Error(`视频体积超过 ${EVIDENCE_CAPTURE_LIMITS.MAX_VIDEO_UPLOAD_BYTES / 1024 / 1024}MB 上限，请缩短录制时长`),
         )
@@ -254,10 +294,11 @@ export function captureVideoFromCamera(options?: {
       resolve({
         tempFilePath: processed.tempFilePath,
         originalSize: rawSize,
-        size: processed.size,
+        size: actualSize,
         duration: duration || maxDuration,
         compressed: processed.compressed,
-        shouldChunkUpload: shouldUseChunkUpload(processed.size),
+        compressionError: processed.compressionError,
+        shouldChunkUpload: shouldUseChunkUpload(actualSize),
       })
     }
 
