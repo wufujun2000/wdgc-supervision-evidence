@@ -123,12 +123,14 @@ ENVIRONMENT=dev .venv/bin/alembic upgrade head < /dev/null
 
 ### 5.2 自动文件已删除、库中仍只有 `ac457d125bd7` 时（已实测）
 
-`alembic stamp e7f8a9b0c1d2` 在此状态会实际失败：`Can't locate revision identified by 'ac457d125bd7'`，因此不能使用 stamp 作为恢复承诺。必须先逐字段确认自动版本应用后的结构与当前模型等价，再在本地测试库单行事务中把脏版本映射到其受控父版本：
+`alembic stamp e7f8a9b0c1d2` 在此状态会实际失败：`Can't locate revision identified by 'ac457d125bd7'`，因此不能使用 stamp 作为恢复承诺。必须先以与 `app/alembic/env.py` 相同的 `compare_metadata` 口径证明**全模型 0 差异**（而非只检查注释），再在本地测试库单行事务中把脏版本映射到其受控父版本：
 
 ```bash
 cd src/backend
 ENVIRONMENT=dev PYTHONPATH=. .venv/bin/python - <<'PY'
-from sqlalchemy import create_engine, inspect, text
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import create_engine, text
 from app.config.setting import settings
 from app.core.base_model import MappedBase
 from app.utils.import_util import ImportUtil
@@ -140,11 +142,27 @@ ImportUtil.find_models(MappedBase)
 engine = create_engine(settings.DB_URI, echo=False)
 with engine.begin() as conn:
     assert conn.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["ac457d125bd7"]
-    inspector = inspect(conn)
-    for table_name in ("biz_evidence_upload_session", "biz_evidence_upload_chunk"):
-        actual = {column["name"]: column for column in inspector.get_columns(table_name)}
-        for column in MappedBase.metadata.tables[table_name].columns:
-            assert actual[column.name]["comment"] == (column.comment or ""), f"{table_name}.{column.name}"
+
+    def include_name(name, type_, parent_names):
+        if type_ == "table":
+            return parent_names["schema_qualified_table_name"] in MappedBase.metadata.tables
+        return True
+
+    def include_object(obj, name, type_, reflected, compare_to):
+        return not (type_ == "table" and getattr(obj, "info", {}).get("generated_plugin"))
+
+    context = MigrationContext.configure(
+        conn,
+        opts={
+            "target_metadata": MappedBase.metadata,
+            "compare_type": True,
+            "compare_server_default": True,
+            "include_name": include_name,
+            "include_object": include_object,
+        },
+    )
+    diffs = compare_metadata(context, MappedBase.metadata)
+    assert not diffs, f"Refuse version mapping with {len(diffs)} metadata differences"
     result = conn.execute(
         text("UPDATE alembic_version SET version_num = :controlled WHERE version_num = :dirty"),
         {"controlled": "e7f8a9b0c1d2", "dirty": "ac457d125bd7"},
@@ -155,7 +173,7 @@ PY
 ENVIRONMENT=dev .venv/bin/alembic upgrade head < /dev/null
 ```
 
-实测结果：43 个注释前置断言通过，版本映射与正式升级成功；最终仅 `f8a9b0c1d2e3`，无脏版本残留，`compare_metadata=0`。本卡选择并验证“平滑回退”路径，未执行删库重建。
+实测结果：写入版本表前的全模型 `compare_metadata=0` 硬门禁通过，版本映射与正式升级成功；最终仅 `f8a9b0c1d2e3`，无脏版本残留，升级后仍为 0 差异。另以 43 项注释差异构造非零漂移分支，脚本按预期在 `UPDATE` 前失败且版本号保持 `ac457d125bd7` 不变，证明 fail-closed；随后恢复测试夹具并完成上述零差异成功路径。本卡选择并验证“平滑回退”路径，未执行删库重建。
 
 ## 6. 实跑命令与结果
 
@@ -165,7 +183,7 @@ ENVIRONMENT=dev .venv/bin/alembic upgrade head < /dev/null
 | 新迁移静态检查 | `.venv/bin/ruff check --no-fix <新迁移>`；`.venv/bin/ruff format --check <新迁移>` | All checks passed；1 file already formatted |
 | 真实库升级 | `ENVIRONMENT=dev .venv/bin/alembic upgrade head < /dev/null` | `e7f8a9b0c1d2 → f8a9b0c1d2e3`；43/43 注释匹配；0 差异 |
 | 真实库往返 | `alembic downgrade e7f8a9b0c1d2` → `alembic upgrade head` | 回退重现 43 个注释差异；再升级 0 差异；行数不变 |
-| 脏版本恢复 | 第 5.2 节守卫式单行版本映射 → `upgrade head` | 通过；无 `ac457d125bd7`；0 差异 |
+| 脏版本恢复 | 第 5.2 节全模型 0 差异硬门禁 → 单行版本映射 → `upgrade head` | 正路径通过，恢复前后均 0 差异；43 项非零漂移负路径在写版本表前阻断且版本不变；最终无 `ac457d125bd7` |
 | dev 启动 | `ENVIRONMENT=dev SERVER_HOST=127.0.0.1 SERVER_PORT=18001 DEBUG=false WORKERS=1 .venv/bin/python main.py run --env=dev` | 启动日志“未检测到模型变更，不生成迁移文件”；`/api/v1/docs` HTTP 200；启动后仍 0 差异；临时服务已停止 |
 | 聚焦回归 | `.venv/bin/pytest -q tests/test_migrations.py tests/test_evidence_upload.py tests/test_s3_evidence_upload.py tests/test_data_inventory.py tests/test_reset_test_data.py < /dev/null` | **114 passed in 25.15s** |
 | 确定性门禁 | 仓库根目录 `python3 scripts/tech_self_check.py --base origin/main` | **PASS / exit 0**；单头、B6、增量 Ruff、vendor 均 PASS；3 个既有未跟踪 `.env*` 仅 WARN，未纳入提交 |
