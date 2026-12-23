@@ -24,8 +24,6 @@ export interface EvidenceMultipartSession {
   total_chunks: number
   received_chunks: number[]
   expires_at: string | null
-  remote_key: string | null
-  remote_version_id: string | null
   legal_hold_status: string | null
   error_message: string | null
 }

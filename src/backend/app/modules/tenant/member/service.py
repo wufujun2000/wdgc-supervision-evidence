@@ -4,14 +4,16 @@
 平台超管账号禁止加入租户成员；当前 Owner 不得进入普通角色分配列表。
 """
 
+from datetime import datetime
+
 from redis.asyncio.client import Redis
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common import error_codes
 from app.common.enums import RET
-from app.core.base_schema import AuthSchema
+from app.core.base_schema import AuthSchema, PageResultSchema
 from app.core.exceptions import CustomException
 from app.core.tenant_context import TenantRequestContext
 from app.core.tenant_permission import (
@@ -457,19 +459,63 @@ class TenantMemberService:
         await require_permission(self.db, "tenant_audit_view")
         return await AuditCRUD(self.auth, self.db).get_list(search={"tenant_id": self._tenant_id()}, order_by=[{"id": "desc"}])
 
+    def _audit_project_condition(self, project_id: int):
+        """按现有 detail JSON 结构匹配涉及项目，兼容 SQLite/MySQL（PostgreSQL 兜底）。"""
+        detail = PlatIdentityAuditModel.detail
+        dialect = self.db.get_bind().dialect.name
+        if dialect == "mysql":
+            return func.json_unquote(func.json_extract(detail, "$.project_id")) == str(project_id)
+        if dialect == "postgresql":
+            from sqlalchemy import cast
+            from sqlalchemy.dialects.postgresql import JSONB
+
+            return func.json_extract_path_text(cast(detail, JSONB), "project_id") == str(project_id)
+        return func.json_extract(detail, "$.project_id") == project_id
+
     async def list_tenant_audit(
-        self, *, event_type: str | None = None, limit: int = 100
-    ) -> list[TenantIdentityAuditOutSchema]:
-        """查询本企业租户域身份/业务审计日志（严守租户隔离，不含平台跨租户与纯平台事件）。"""
+        self,
+        *,
+        page_no: int = 1,
+        page_size: int = 10,
+        event_type: str | None = None,
+        operator_user_id: int | None = None,
+        project_id: int | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> PageResultSchema[TenantIdentityAuditOutSchema]:
+        """分页查询本企业租户域身份/业务审计日志（严守租户隔离，不含平台跨租户与纯平台事件）。"""
         await require_permission(self.db, "tenant_audit_view")
         tenant_id = self._tenant_id()
-        stmt = select(PlatIdentityAuditModel).where(
+        conditions = [
             PlatIdentityAuditModel.tenant_id == tenant_id,
             PlatIdentityAuditModel.source == "tenant",
             PlatIdentityAuditModel.is_deleted.is_(False),
-        )
+        ]
         if event_type and event_type.strip():
-            stmt = stmt.where(PlatIdentityAuditModel.event_type == event_type.strip())
-        stmt = stmt.order_by(PlatIdentityAuditModel.id.desc()).limit(limit)
+            conditions.append(PlatIdentityAuditModel.event_type == event_type.strip())
+        if operator_user_id is not None:
+            conditions.append(PlatIdentityAuditModel.operator_user_id == operator_user_id)
+        if project_id is not None:
+            conditions.append(self._audit_project_condition(project_id))
+        if start_time is not None:
+            conditions.append(PlatIdentityAuditModel.created_time >= start_time)
+        if end_time is not None:
+            conditions.append(PlatIdentityAuditModel.created_time <= end_time)
+
+        total = int(await self.db.scalar(select(func.count(PlatIdentityAuditModel.id)).where(*conditions)) or 0)
+        stmt = (
+            select(PlatIdentityAuditModel)
+            .where(*conditions)
+            .order_by(PlatIdentityAuditModel.id.desc())
+            .offset((page_no - 1) * page_size)
+            .limit(page_size)
+        )
         rows = list((await self.db.scalars(stmt)).all())
-        return [TenantIdentityAuditOutSchema.model_validate(row) for row in rows]
+        items = [TenantIdentityAuditOutSchema.model_validate(row) for row in rows]
+        return PageResultSchema[TenantIdentityAuditOutSchema](
+            page_no=page_no,
+            page_size=page_size,
+            total=total,
+            has_next=page_no * page_size < total,
+            items=items,
+        )

@@ -14,7 +14,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common import error_codes
@@ -24,6 +24,7 @@ from app.core.base_schema import AuthSchema
 from app.core.exceptions import CustomException
 from app.core.tenant_context import TenantRequestContext
 from app.core.tenant_permission import has_any_permission
+from app.modules.mp.evidence.model import BizEvidenceMediaModel
 from app.modules.platform.member.service import write_identity_audit
 from app.modules.platform.node_library.model import PlatStandardNodeModel
 from app.modules.tenant.node_ext.model import BizProjectBaselineLockModel, BizTenantNodeExtModel
@@ -42,6 +43,7 @@ from .schema import (
     ProjectNodeSubmitSchema,
     ProjectNodeVoidOutSchema,
     ProjectNodeVoidSchema,
+    ProjectNodeWorkbenchOutSchema,
 )
 
 
@@ -272,6 +274,34 @@ class TenantProjectNodeService:
         await self.db.commit()
         return out
 
+    async def _visible_project_nodes_stmt(self, tenant_id: int, project_id: int):
+        """唯一的项目节点可见性查询构造器（台账列表与工作台聚合共用）。
+
+        可见范围：SZ/获 project_manage 或 tenant_evidence_export 管理角色全量；
+        SP 仅本人绑定危大类；SA 仅 min_duty_role=SA 且（待留证或本人已提交）。
+        """
+        stmt = select(BizProjectNodeModel).where(
+            BizProjectNodeModel.tenant_id == tenant_id,
+            BizProjectNodeModel.project_id == project_id,
+            BizProjectNodeModel.is_deleted.is_(False),
+        )
+        if await has_any_permission(self.db, {"project_manage", "tenant_evidence_export"}):
+            return stmt
+        actor_role, actor_hazards = await self._get_actor_appointment(project_id)
+        if actor_role == "SP":
+            if not actor_hazards:
+                return stmt.where(false())
+            return stmt.where(BizProjectNodeModel.category_code.in_(sorted(actor_hazards)))
+        if actor_role == "SA":
+            return stmt.where(
+                BizProjectNodeModel.min_duty_role == "SA",
+                or_(
+                    BizProjectNodeModel.node_status == ProjectNodeStatus.PENDING.value,
+                    BizProjectNodeModel.submitted_by_user_id == self.auth.user.id,
+                ),
+            )
+        return stmt
+
     async def list_project_nodes(
         self,
         project_id: int,
@@ -283,34 +313,44 @@ class TenantProjectNodeService:
         tenant_id = self._require_tenant_id()
         await self._require_project(project_id)
 
-        stmt = select(BizProjectNodeModel).where(
-            BizProjectNodeModel.tenant_id == tenant_id,
-            BizProjectNodeModel.project_id == project_id,
-            BizProjectNodeModel.is_deleted.is_(False),
-        )
+        stmt = await self._visible_project_nodes_stmt(tenant_id, project_id)
         if node_status:
             stmt = stmt.where(BizProjectNodeModel.node_status == node_status)
         if category_code:
             stmt = stmt.where(BizProjectNodeModel.category_code == category_code)
 
-        if not await has_any_permission(self.db, {"project_manage", "tenant_evidence_export"}):
-            actor_role, actor_hazards = await self._get_actor_appointment(project_id)
-            if actor_role == "SP":
-                if not actor_hazards:
-                    return []
-                stmt = stmt.where(BizProjectNodeModel.category_code.in_(sorted(actor_hazards)))
-            elif actor_role == "SA":
-                stmt = stmt.where(
-                    BizProjectNodeModel.min_duty_role == "SA",
-                    or_(
-                        BizProjectNodeModel.node_status == ProjectNodeStatus.PENDING.value,
-                        BizProjectNodeModel.submitted_by_user_id == self.auth.user.id,
-                    ),
-                )
-
         stmt = stmt.order_by(BizProjectNodeModel.id)
         rows = list((await self.db.scalars(stmt)).all())
         return [ProjectNodeOutSchema.model_validate(row) for row in rows]
+
+    async def project_node_workbench(self, project_id: int) -> ProjectNodeWorkbenchOutSchema:
+        """项目节点任务工作台状态聚合（SQL 分组统计，严格复用台账同一可见性谓词）。"""
+        tenant_id = self._require_tenant_id()
+        await self._require_project(project_id)
+
+        visible = (await self._visible_project_nodes_stmt(tenant_id, project_id)).subquery()
+        rows = (
+            await self.db.execute(
+                select(visible.c.node_status, func.count(visible.c.id)).group_by(visible.c.node_status)
+            )
+        ).all()
+        counts = {status: int(count) for status, count in rows}
+        pending = counts.get(ProjectNodeStatus.PENDING.value, 0)
+        pending_rectify = counts.get(ProjectNodeStatus.PENDING_RECTIFY.value, 0)
+        closed_normal = counts.get(ProjectNodeStatus.CLOSED_NORMAL.value, 0)
+        closed_rectified = counts.get(ProjectNodeStatus.CLOSED_RECTIFIED.value, 0)
+        total = pending + pending_rectify + closed_normal + closed_rectified
+        closed = closed_normal + closed_rectified
+        completion_rate = closed / total if total else 0.0
+        return ProjectNodeWorkbenchOutSchema(
+            total=total,
+            pending=pending,
+            pending_rectify=pending_rectify,
+            closed_normal=closed_normal,
+            closed_rectified=closed_rectified,
+            closed=closed,
+            completion_rate=completion_rate,
+        )
 
     async def submit_project_node(
         self, project_id: int, node_id: int, data: ProjectNodeSubmitSchema
@@ -497,6 +537,29 @@ class TenantProjectNodeService:
                 error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
             )
 
+        # 批注插入前原子推进未删节点 lock_version，与作废（同校验 lock_version）串行化，
+        # 避免节点已作废后仍落入孤儿批注。
+        expected_version = node.lock_version
+        now = datetime.now(UTC)
+        res = await self.db.execute(
+            update(BizProjectNodeModel)
+            .where(
+                BizProjectNodeModel.id == node.id,
+                BizProjectNodeModel.tenant_id == tenant_id,
+                BizProjectNodeModel.project_id == project_id,
+                BizProjectNodeModel.is_deleted.is_(False),
+                BizProjectNodeModel.lock_version == expected_version,
+            )
+            .values(
+                lock_version=expected_version + 1,
+                updated_time=now,
+                updated_id=self.auth.user.id,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if res.rowcount != 1:
+            raise CustomException(msg="节点状态已被并发请求变更，请刷新后重试", code=RET.CONFLICT.code)
+
         review = BizProjectNodeReviewModel(
             tenant_id=tenant_id,
             project_id=project_id,
@@ -527,7 +590,7 @@ class TenantProjectNodeService:
         return out
 
     async def _has_linked_evidence(self, tenant_id: int, node: BizProjectNodeModel) -> bool:
-        """判定节点是否已关联任何提交/批注/固化证据（B3 接入证据对象表后同步挂载校验）。"""
+        """判定节点是否已关联任何提交/批注/媒体证据（草稿或已固化媒体任一存在即禁止空白作废）。"""
         if node.submitted_at is not None or node.submitted_by_user_id is not None:
             return True
         review_exists = await self.db.scalar(
@@ -539,7 +602,19 @@ class TenantProjectNodeService:
             )
             .limit(1)
         )
-        return review_exists is not None
+        if review_exists is not None:
+            return True
+        media_exists = await self.db.scalar(
+            select(BizEvidenceMediaModel.id)
+            .where(
+                BizEvidenceMediaModel.tenant_id == tenant_id,
+                BizEvidenceMediaModel.project_node_id == node.id,
+                BizEvidenceMediaModel.is_deleted.is_(False),
+                BizEvidenceMediaModel.status.in_(("draft", "sealed")),
+            )
+            .limit(1)
+        )
+        return media_exists is not None
 
     async def void_project_node(
         self, project_id: int, node_id: int, data: ProjectNodeVoidSchema | None = None
@@ -631,22 +706,31 @@ class TenantProjectNodeService:
 
         if not await has_any_permission(self.db, {"project_manage", "tenant_evidence_export"}):
             actor_role, actor_hazards = await self._get_actor_appointment(project_id)
-            self._enforce_duty_gate(
-                actor_role=actor_role,
-                actor_hazards=actor_hazards,
-                min_duty_role=node.min_duty_role,
-                category_code=node.category_code,
-            )
-            if (
-                actor_role == "SA"
-                and node.node_status != ProjectNodeStatus.PENDING.value
-                and node.submitted_by_user_id != self.auth.user.id
-            ):
-                raise CustomException(
-                    msg="监理员仅可查看本人已留证节点的审查批注",
-                    code=RET.FORBIDDEN.code,
-                    error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+            if actor_role == "SP":
+                # 只读放行：SP 仅按绑定危大类校验，不受节点 min_duty_role=SZ 门槛拦截
+                if node.category_code not in actor_hazards:
+                    raise CustomException(
+                        msg=f"专监(SP)仅可查看本人负责危大类的审查批注，无权查看类别 {node.category_code}",
+                        code=RET.FORBIDDEN.code,
+                        error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+                    )
+            else:
+                self._enforce_duty_gate(
+                    actor_role=actor_role,
+                    actor_hazards=actor_hazards,
+                    min_duty_role=node.min_duty_role,
+                    category_code=node.category_code,
                 )
+                if (
+                    actor_role == "SA"
+                    and node.node_status != ProjectNodeStatus.PENDING.value
+                    and node.submitted_by_user_id != self.auth.user.id
+                ):
+                    raise CustomException(
+                        msg="监理员仅可查看本人已留证节点的审查批注",
+                        code=RET.FORBIDDEN.code,
+                        error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+                    )
 
         rows = list(
             (

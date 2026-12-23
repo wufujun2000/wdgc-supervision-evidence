@@ -34,6 +34,17 @@ def _mobile() -> str:
     return "139" + str(int(uuid.uuid4().hex[:8], 16)).zfill(10)[:8]
 
 
+def _mp_headers(headers: dict[str, str]) -> dict[str, str]:
+    """将登录会话切换为小程序 channel=mp，供 require_mp_channel 保护的现场提交/销项接口使用。"""
+    session_id = decode_access_token(_token(headers)).sub
+    key = f"user_session:{session_id}"
+    session = json.loads(_mock_redis_store[key])
+    session["channel"] = "mp"
+    _mock_redis_store[key] = json.dumps(session).encode()
+    return headers
+
+
+
 class TestStage2Dec005D01:
     def test_emp_no_auto_immutable_and_mobile_only_provision(
         self, test_client: TestClient, auth_headers: dict
@@ -235,9 +246,9 @@ class TestStage2Dec005D02:
         assert test_client.post(f"/tenant/projects/{pid}/members", json={"member_id": m_sp["id"], "role_code": "SP", "hazard_codes": ["01"]}, headers=hdr_o).status_code < 300
         assert test_client.post(f"/tenant/projects/{pid}/members", json={"member_id": m_sa["id"], "role_code": "SA"}, headers=hdr_o).status_code < 300
 
-        hdr_sz = _login(test_client, u_sz, p_sz)
-        hdr_sp = _login(test_client, u_sp, p_sp)
-        hdr_sa = _login(test_client, u_sa, p_sa)
+        hdr_sz = _mp_headers(_login(test_client, u_sz, p_sz))
+        hdr_sp = _mp_headers(_login(test_client, u_sp, p_sp))
+        hdr_sa = _mp_headers(_login(test_client, u_sa, p_sa))
 
         # 建立并发布带 min_duty_role (SA/SP/SZ + 未标注) 的标准基线版本，以及租户扩展节点
         async def _seed_library() -> dict[str, int]:

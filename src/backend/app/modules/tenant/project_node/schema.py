@@ -129,6 +129,20 @@ class ProjectNodeOutSchema(BaseModel):
     updated_time: datetime
 
 
+class ProjectNodeWorkbenchOutSchema(BaseModel):
+    """项目节点任务工作台状态聚合响应（00 非清单影像不落入节点任务表，天然不计入统计）。"""
+
+    total: int = Field(..., ge=0, description="可见节点任务总数")
+    pending: int = Field(..., ge=0, description="待留证任务数")
+    pending_rectify: int = Field(..., ge=0, description="待整改复查任务数")
+    closed_normal: int = Field(..., ge=0, description="已闭环（正常）任务数")
+    closed_rectified: int = Field(..., ge=0, description="已闭环（隐患已销项）任务数")
+    closed: int = Field(..., ge=0, description="已闭环节点任务数（closed_normal + closed_rectified）")
+    completion_rate: float = Field(
+        ..., ge=0, le=1, description="采集完整度（闭环节点数 / 节点任务总数，无分母时为 0）"
+    )
+
+
 class ProjectNodeVoidSchema(BaseModel):
     """空白待留证节点作废/移除入参（BR-34：仅零证据 pending 节点允许作废）。"""
 

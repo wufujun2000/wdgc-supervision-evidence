@@ -24,8 +24,6 @@ export interface EvidenceUploadProgress {
 
 export interface EvidenceUploadResult {
   sessionId: string
-  remoteKey: string | null
-  remoteVersionId: string | null
   legalHoldStatus: string | null
 }
 
@@ -277,8 +275,6 @@ async function completeOnceWithRefresh(
 function toUploadResult(session: EvidenceMultipartSession): EvidenceUploadResult {
   return {
     sessionId: session.session_id,
-    remoteKey: session.remote_key,
-    remoteVersionId: session.remote_version_id,
     legalHoldStatus: session.legal_hold_status,
   }
 }

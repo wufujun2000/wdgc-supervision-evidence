@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
-from app.core.dependencies import db_getter, get_current_user
+from app.core.dependencies import db_getter, get_current_user, require_mp_channel
 from app.core.router_class import OperationLogRoute
 
 from .schema import (
@@ -20,6 +20,7 @@ from .schema import (
     ProjectNodeSubmitSchema,
     ProjectNodeVoidOutSchema,
     ProjectNodeVoidSchema,
+    ProjectNodeWorkbenchOutSchema,
 )
 from .service import TenantProjectNodeService
 
@@ -55,6 +56,20 @@ async def list_project_nodes_controller(
     return SuccessResponse(data=result, msg="查询项目节点成功")
 
 
+@TenantProjectNodeRouter.get(
+    "/projects/{project_id}/nodes/workbench",
+    summary="项目节点任务工作台状态聚合",
+    response_model=ResponseSchema[ProjectNodeWorkbenchOutSchema],
+)
+async def project_node_workbench_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    project_id: Annotated[int, Path(description="项目ID", ge=1)],
+) -> JSONResponse:
+    result = await TenantProjectNodeService(auth, db).project_node_workbench(project_id)
+    return SuccessResponse(data=result, msg="查询项目节点工作台成功")
+
+
 @TenantProjectNodeRouter.post(
     "/projects/{project_id}/nodes/{node_id}/void",
     summary="作废空白待留证节点任务",
@@ -77,7 +92,7 @@ async def void_project_node_controller(
     response_model=ResponseSchema[ProjectNodeOutSchema],
 )
 async def submit_project_node_controller(
-    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    auth: Annotated[AuthSchema, Depends(require_mp_channel)],
     db: Annotated[AsyncSession, Depends(db_getter)],
     project_id: Annotated[int, Path(description="项目ID", ge=1)],
     node_id: Annotated[int, Path(description="项目节点ID", ge=1)],
@@ -93,7 +108,7 @@ async def submit_project_node_controller(
     response_model=ResponseSchema[ProjectNodeOutSchema],
 )
 async def rectify_close_project_node_controller(
-    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    auth: Annotated[AuthSchema, Depends(require_mp_channel)],
     db: Annotated[AsyncSession, Depends(db_getter)],
     project_id: Annotated[int, Path(description="项目ID", ge=1)],
     node_id: Annotated[int, Path(description="项目节点ID", ge=1)],

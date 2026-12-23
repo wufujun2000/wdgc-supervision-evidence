@@ -274,11 +274,12 @@ async def test_chunk_sizes_out_of_order_idempotency_and_private_response(env) ->
         session = await _create(db, env, payload)
         assert session.chunk_size == CHUNK
         assert session.total_chunks == 2
-        assert session.remote_key.startswith(f"evidence/{env.tenant_id}/{env.project_id}/")
-        assert session.remote_key.endswith(f"/{session.session_id}.jpg")
+        assert "remote_key" not in session.model_dump() and "remote_version_id" not in session.model_dump()
         assert "temp_path" not in session.model_dump() and "storage_node_id" not in session.model_dump()
         stored = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == session.session_id))
         assert stored is not None and stored.file_size == len(payload) and stored.lock_version == 1
+        assert stored.remote_key.startswith(f"evidence/{env.tenant_id}/{env.project_id}/")
+        assert stored.remote_key.endswith(f"/{session.session_id}.jpg")
         assert stored.storage_node_id == env.node_id
         assert stored.tenant_id == env.tenant_id and stored.project_id == env.project_id and stored.created_id == env.user_id
         assert stored.sha256 == _sha(payload) and stored.content_type == "image/jpeg"
@@ -322,7 +323,8 @@ async def test_complete_success_idempotent_and_s3_overrides(env) -> None:
         await _put_all(db, env, session.session_id, payload)
         await db.commit()
         done = await service.complete(session.session_id)
-        assert done.status == "done" and done.remote_version_id == "version-1" and done.legal_hold_status == "on"
+        assert done.status == "done" and done.legal_hold_status == "pending"
+        assert "remote_key" not in done.model_dump() and "remote_version_id" not in done.model_dump()
         assert done.error_message is None
         adapter = _FakeS3Adapter.instances[-1]
         assert adapter.config.multipart_part_size == 5
@@ -332,6 +334,7 @@ async def test_complete_success_idempotent_and_s3_overrides(env) -> None:
         assert adapter.closed
         stored = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == session.session_id))
         assert stored is not None and not Path(stored.temp_path).exists()
+        assert stored.remote_version_id == "version-1" and stored.legal_hold_status == "pending"
         again = await service.complete(session.session_id)
         assert again == done and len(_FakeS3Adapter.instances) == 1
         with pytest.raises(CustomException, match="不可终止"):
@@ -364,7 +367,9 @@ async def test_missing_hash_signature_and_remote_failure_retry(env) -> None:
         stored = await db.scalar(select(BizEvidenceUploadSessionModel).where(BizEvidenceUploadSessionModel.uuid == session.session_id))
         assert stored is not None and Path(stored.temp_path).exists()
         done = await service.complete(session.session_id)
-        assert done.status == "done" and done.remote_version_id == "version-1"
+        assert done.status == "done"
+        await db.refresh(stored)
+        assert stored.remote_version_id == "version-1"
 
         bad_hash = _init(env.project_id, payload)
         bad_hash.sha256 = "0" * 64
@@ -461,12 +466,22 @@ async def test_limits_expiry_abort_and_cleanup(env) -> None:
             EvidenceUploadInitSchema(
                 project_id=env.project_id,
                 filename="exact.pdf",
-                file_size=50 * 1024 * 1024,
+                file_size=10 * 1024 * 1024,
                 sha256="2" * 64,
                 content_type="application/pdf",
             )
         )
         await service.abort(exact_pdf.session_id)
+        with pytest.raises(CustomException, match="10 MiB"):
+            await service.create(
+                EvidenceUploadInitSchema(
+                    project_id=env.project_id,
+                    filename="too-big.pdf",
+                    file_size=10 * 1024 * 1024 + 1,
+                    sha256="2" * 64,
+                    content_type="application/pdf",
+                )
+            )
         with pytest.raises(ValueError):
             EvidenceUploadInitSchema(
                 project_id=env.project_id,
@@ -621,20 +636,23 @@ async def test_stale_remote_uploading_recovers_after_done_commit_failure(env, mo
         assert stored is not None and stored.status == "remote_uploading"
         first_token = stored.finalization_token
         assert first_token is not None and stored.remote_started_at is not None
-        # 模拟旧迁移/重启留下的空租约，以及远端对象已存在但本地聚合目录丢失。
-        Path(stored.temp_path).unlink()
+        # 模拟旧迁移/重启留下的空租约；本地聚合文件仍在，重认领必须先复核全文件后复用。
+        assert Path(stored.temp_path).exists()
         stored.remote_started_at = None
         await db.commit()
 
         recovered = await service.complete(session.session_id)
-        assert recovered.status == "done" and recovered.remote_version_id == "version-1"
-        assert recovered.legal_hold_status == "on" and recovered.remote_key == session.remote_key
+        assert recovered.status == "done" and recovered.legal_hold_status == "pending"
+        assert "remote_key" not in recovered.model_dump() and "remote_version_id" not in recovered.model_dump()
         await db.refresh(stored)
+        assert stored.remote_version_id == "version-1"
         assert stored.finalization_token is not None and stored.finalization_token != first_token
         assert stored.remote_started_at is not None
         assert not Path(stored.temp_path).exists()
+        expected_key = f"evidence/{env.tenant_id}/{env.project_id}/{session.session_id}.jpg"
+        assert stored.remote_key == expected_key
         assert len(_FakeS3Adapter.instances) == 2
-        assert all(call[1:] == (session.remote_key, _sha(payload), "image/jpeg") for call in (a.calls[0] for a in _FakeS3Adapter.instances))
+        assert all(call[1:] == (expected_key, _sha(payload), "image/jpeg") for call in (a.calls[0] for a in _FakeS3Adapter.instances))
 
 
 async def test_late_old_finalization_token_cannot_replace_new_done_result(env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -679,7 +697,8 @@ async def test_late_old_finalization_token_cannot_replace_new_done_result(env, m
 
     async with async_db_session() as second_db:
         recovered = await EvidenceUploadService(_auth(env.user_id), second_db).complete(session.session_id)
-        assert recovered.status == "done" and recovered.remote_version_id == "version-new"
+        assert recovered.status == "done" and recovered.legal_hold_status == "pending"
+        assert "remote_version_id" not in recovered.model_dump()
 
     release_first.set()
     with pytest.raises(CustomException, match="禁止覆盖新结果") as stale_done:
@@ -691,8 +710,9 @@ async def test_late_old_finalization_token_cannot_replace_new_done_result(env, m
         assert final is not None and final.status == "done" and final.remote_version_id == "version-new"
         assert final.finalization_token is not None and final.finalization_token != first_token
         assert not Path(final.temp_path).exists()
+    expected_key = f"evidence/{env.tenant_id}/{env.project_id}/{session.session_id}.jpg"
     assert len(_FakeS3Adapter.instances) == 2
-    assert all(call[1:] == (session.remote_key, _sha(payload), "image/jpeg") for call in (a.calls[0] for a in _FakeS3Adapter.instances))
+    assert all(call[1:] == (expected_key, _sha(payload), "image/jpeg") for call in (a.calls[0] for a in _FakeS3Adapter.instances))
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX 权限位仅适用于 POSIX")
@@ -796,7 +816,7 @@ async def test_five_routes_success_envelope_and_raw_body(env, test_client: TestC
         session_id = body["data"]["session_id"]
         assert set(body["data"]) == {
             "session_id", "status", "chunk_size", "total_chunks", "received_chunks", "expires_at",
-            "remote_key", "remote_version_id", "legal_hold_status", "error_message",
+            "legal_hold_status", "error_message",
         }
         last = payload[CHUNK:]
         response = test_client.put(
@@ -816,7 +836,7 @@ async def test_five_routes_success_envelope_and_raw_body(env, test_client: TestC
         response = test_client.post(f"/mp/evidence/multipart/{session_id}/complete")
         assert response.status_code == 200, response.text
         assert response.json()["data"]["status"] == "done"
-        assert response.json()["data"]["legal_hold_status"] == "on"
+        assert response.json()["data"]["legal_hold_status"] == "pending"
 
         response = test_client.post(
             "/mp/evidence/multipart/init",

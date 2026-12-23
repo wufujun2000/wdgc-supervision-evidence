@@ -350,7 +350,10 @@ class UserService:
             raise CustomException(msg="部分角色已被禁用")
         # M-01：双向域隔离——禁止向在任租户成员分配平台角色（SUPERADMIN/SYSADMIN 或含 module_platform:* 权限）
         platform_codes = {"SUPER_ADMIN", "SUPERADMIN", "ADMIN", "SYSADMIN"}
-        assigns_platform_role = any(getattr(role, "code", None) in platform_codes for role in roles)
+        normalized_platform_codes = {code.strip().upper() for code in platform_codes}
+        assigns_platform_role = any(
+            str(getattr(role, "code", None) or "").strip().upper() in normalized_platform_codes for role in roles
+        )
         if not assigns_platform_role:
             has_platform_menu = (
                 await self.db.execute(

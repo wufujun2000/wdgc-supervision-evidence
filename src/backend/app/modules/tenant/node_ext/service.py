@@ -441,7 +441,8 @@ class TenantProjectBaselineService:
                 raise CustomException(msg=f"平台基线版本不存在: {target_version_id}", code=RET.NOT_FOUND.code)
             if target_ver.status != 1:
                 raise CustomException(
-                    msg=f"只能对比已发布基线版本（{target_ver.version_code} 未发布）", code=RET.CONFLICT.code
+                    msg=f"只能对比已发布基线版本（{target_ver.version_code} 未发布或已归档）",
+                    code=RET.CONFLICT.code,
                 )
             target_nodes = await BaselineService(self.db).list_nodes(target_ver.id)
 

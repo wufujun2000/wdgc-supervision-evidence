@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.base_schema import BaseSchema
+from app.utils.password_util import mask_mobile
 
 # 全国通用唯一项目编码正则：支持 PRJ-YYYY-XXXXXXXX、TJ-YYYY-NNNN 等字母数字连字符编码（禁下划线与首尾连字符）
 PROJECT_CODE_PATTERN = re.compile(r"^[A-Z0-9](?:[A-Z0-9]|-(?=[A-Z0-9])){2,31}$")
@@ -57,7 +58,7 @@ class ProjectCreateSchema(BaseModel):
     planned_start_date: date | None = Field(None, description="计划开工日期（选填）")
     planned_completion_date: date | None = Field(None, description="计划竣工日期（选填）")
     actual_start_date: date | None = Field(None, description="实际开工日期（选填）")
-    description: str | None = Field(None, description="项目描述")
+    description: str | None = Field(None, max_length=300, description="项目描述")
 
     @field_validator("project_code")
     @classmethod
@@ -115,7 +116,7 @@ class ProjectUpdateSchema(BaseModel):
     planned_start_date: date | None = Field(None, description="计划开工日期")
     planned_completion_date: date | None = Field(None, description="计划竣工日期")
     actual_start_date: date | None = Field(None, description="实际开工日期")
-    description: str | None = Field(None, description="项目描述")
+    description: str | None = Field(None, max_length=300, description="项目描述")
 
     @field_validator("short_name")
     @classmethod
@@ -174,6 +175,13 @@ class ProjectOutSchema(BaseSchema):
     actual_start_date: date | None = Field(default=None, description="实际开工日期")
     actual_completion_date: date | None = Field(default=None, description="实际竣工日期")
     description: str | None = Field(default=None, description="项目描述")
+    director_mobile: str | None = Field(default=None, description="项目总监手机号（默认脱敏为前3****后4）")
+
+    @field_validator("director_mobile", mode="before")
+    @classmethod
+    def mask_director_mobile(cls, value: str | None) -> str | None:
+        """任何输出路径统一脱敏，空值保持为空。"""
+        return mask_mobile(value)
 
 
 class ProjectAssignSchema(BaseModel):

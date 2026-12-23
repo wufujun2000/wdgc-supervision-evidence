@@ -599,3 +599,76 @@ def test_dual_environment_design_doc_covers_all_settings_fields():
     )
     missing = [name for name in sorted(Settings.model_fields) if name not in design_doc]
     assert not missing, f"双环境配置设计文档遗漏 Settings 字段: {missing}"
+
+
+# ---------------------------------------------------------------- T-0032 五表治理
+
+
+T0032_TABLES = (
+    "biz_project_node",
+    "biz_project_node_review",
+    "biz_evidence_upload_session",
+    "biz_evidence_upload_chunk",
+    "biz_evidence_media",
+)
+
+
+def test_t0032_five_tables_in_specs_and_tenant_chain():
+    """五表均纳入盘点规格与 tenant_id 链，且不读取物理对象键/临时路径等内部字段。"""
+    for name in T0032_TABLES:
+        spec = di.SPECS_BY_TABLE[name]
+        assert spec.domain == "business"
+        assert spec.chain == "tenant_id"
+        assert "id" in spec.fetch_columns
+        assert "tenant_id" in spec.fetch_columns
+        assert name in di._TENANT_CHAIN_TABLES
+    assert "object_key" not in di.SPECS_BY_TABLE["biz_evidence_media"].fetch_columns
+    assert "version_id" not in di.SPECS_BY_TABLE["biz_evidence_media"].fetch_columns
+    assert "temp_path" not in di.SPECS_BY_TABLE["biz_evidence_upload_session"].fetch_columns
+
+
+def test_t0032_five_tables_classified_via_tenant_chain(seed_tables):
+    """测试企业链→test_data、未判定企业链→unclassified；输出不含行级明细。"""
+    dataset = {
+        "plat_enterprise": [
+            {"id": 1, "name": "E2E企业", "enterprise_code": "ENT-1"},
+            {"id": 2, "name": "未判定企业乙", "enterprise_code": "ENT-2"},
+        ],
+        "biz_project_node": [
+            {"id": 11, "tenant_id": 1, "node_code": "E2E-SECRET-NODE"},
+            {"id": 12, "tenant_id": 2, "node_code": "隔离节点"},
+        ],
+        "biz_project_node_review": [
+            {"id": 21, "tenant_id": 1, "content": "E2E评审内容"},
+            {"id": 22, "tenant_id": 2, "content": "隔离评审内容"},
+        ],
+        "biz_evidence_upload_session": [
+            {"id": 31, "tenant_id": 1, "filename": "E2E-秘密附件.jpg"},
+            {"id": 32, "tenant_id": 2, "filename": "隔离附件.jpg"},
+        ],
+        "biz_evidence_upload_chunk": [
+            {"id": 41, "tenant_id": 1},
+            {"id": 42, "tenant_id": 2},
+        ],
+        "biz_evidence_media": [
+            {"id": 51, "tenant_id": 1, "object_key": "E2E-secret-object-key"},
+            {"id": 52, "tenant_id": 2, "object_key": "隔离对象键"},
+        ],
+    }
+    report = build(dataset, seed_tables)
+    for name in T0032_TABLES:
+        t = table_of(report, name)
+        assert t["present"] is True
+        assert t["total"] == 2
+        assert t["test_data"]["count"] == 1
+        assert t["test_data"]["by_basis"] == {"tenant_chain": 1}
+        assert t["unclassified"]["count"] == 1
+        assert t["unclassified"]["by_reason"] == {"tenant_unclassified": 1}
+        assert t["business_baseline"]["count"] == 0
+    blob = di.render_json(report) + di.render_table(report)
+    for leaked in (
+        "E2E企业", "未判定企业乙", "ENT-1", "ENT-2", "E2E-SECRET-NODE", "隔离节点",
+        "E2E评审内容", "隔离评审内容", "E2E-秘密附件.jpg", "隔离附件.jpg",
+        "E2E-secret-object-key", "隔离对象键",
+    ):
+        assert leaked not in blob, leaked

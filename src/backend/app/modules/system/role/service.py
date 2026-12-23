@@ -8,6 +8,7 @@ from app.common import error_codes
 from app.common.enums import RET
 from app.core.base_schema import AuthSchema, BatchSetAvailable, PageResultSchema
 from app.core.exceptions import CustomException
+from app.core.tenant_context import cleared_tenant_context
 from app.modules.system.dept.crud import DeptCRUD
 from app.modules.system.menu.crud import MenuCRUD
 from app.modules.system.user.model import UserRolesModel
@@ -26,6 +27,7 @@ from .schema import (
 )
 
 _ROLE_PRELOAD = ["menus", "depts"]
+_PLATFORM_HIGH_PRIV_ROLE_CODES = ("SUPER_ADMIN", "SUPERADMIN", "ADMIN", "SYSADMIN")
 
 
 class RoleService:
@@ -130,7 +132,8 @@ class RoleService:
         - RoleOutSchema: 更新后的角色响应模型
         """
         _ = await RoleCRUD(self.auth, self.db).get_or_404(id=id, msg="更新失败，该数据不存在")
-        if data.code in {"SUPER_ADMIN", "SUPERADMIN", "ADMIN", "SYSADMIN"}:
+        normalized_code = (data.code or "").strip().upper()
+        if any(normalized_code == code.strip().upper() for code in _PLATFORM_HIGH_PRIV_ROLE_CODES):
             await self._ensure_no_active_tenant_holder([id], action="变更为平台高权角色")
         exist_role = await RoleCRUD(self.auth, self.db).get(name=data.name)
         if exist_role and exist_role.id != id:
@@ -185,18 +188,20 @@ class RoleService:
         """P1-02 反向域隔离：已被在任租户成员持有的角色严禁追加平台域菜单或切为平台角色码。"""
         if not role_ids:
             return
-        holder = (
-            await self.db.execute(
-                select(BizTenantMemberModel.id)
-                .join(UserRolesModel, UserRolesModel.user_id == BizTenantMemberModel.user_id)
-                .where(
-                    UserRolesModel.role_id.in_(role_ids),
-                    BizTenantMemberModel.status == 0,
-                    BizTenantMemberModel.is_deleted.is_(False),
+        # 占用判定必须跨全部租户：临时清空租户上下文，避免 ORM 兜底钩子将查询限制到当前租户。
+        with cleared_tenant_context():
+            holder = (
+                await self.db.execute(
+                    select(BizTenantMemberModel.id)
+                    .join(UserRolesModel, UserRolesModel.user_id == BizTenantMemberModel.user_id)
+                    .where(
+                        UserRolesModel.role_id.in_(role_ids),
+                        BizTenantMemberModel.status == 0,
+                        BizTenantMemberModel.is_deleted.is_(False),
+                    )
+                    .limit(1)
                 )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+            ).scalar_one_or_none()
         if holder is not None:
             raise CustomException(
                 msg=f"目标角色已被在职租户成员持有，禁止{action}（平台域与租户域严格隔离）",

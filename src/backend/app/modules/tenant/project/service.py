@@ -26,7 +26,10 @@ from app.core.tenant_permission import HAZARD_CODES, has_any_permission, require
 from app.modules.platform.member.crud import MemberIsolatedCRUD
 from app.modules.platform.member.service import for_update_suffix, lock_member_for_update, write_identity_audit
 from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel
+from app.modules.system.user.model import UserModel
+from app.modules.tenant.member.model import BizTenantMemberModel
 from app.modules.tenant.node_ext.service import ProjectBaselineLockService
+from app.utils.password_util import mask_mobile
 
 from .model import BizProjectMemberHazardModel, BizProjectMemberModel, BizProjectModel
 from .schema import (
@@ -58,6 +61,40 @@ class TenantProjectService:
         self.auth = auth
         self.db = db
 
+    async def _director_mobile_map(self, project_ids: list[int]) -> dict[int, str | None]:
+        """批量解析各项目当前在任总监（SZ）手机号原值，供 ProjectOutSchema 统一脱敏输出。"""
+        if not project_ids:
+            return {}
+        tenant_id = TenantRequestContext.require_tenant_id()
+        rows = (
+            await self.db.execute(
+                select(BizProjectMemberModel.project_id, UserModel.mobile)
+                .join(BizTenantMemberModel, BizTenantMemberModel.id == BizProjectMemberModel.member_id)
+                .join(UserModel, UserModel.id == BizTenantMemberModel.user_id)
+                .where(
+                    BizProjectMemberModel.tenant_id == tenant_id,
+                    BizProjectMemberModel.project_id.in_(project_ids),
+                    BizProjectMemberModel.role_code == "SZ",
+                    BizProjectMemberModel.status == 0,
+                    BizProjectMemberModel.is_deleted.is_(False),
+                    BizTenantMemberModel.tenant_id == tenant_id,
+                    BizTenantMemberModel.status == 0,
+                    BizTenantMemberModel.is_deleted.is_(False),
+                    UserModel.is_deleted.is_(False),
+                )
+                .order_by(BizProjectMemberModel.id)
+            )
+        ).all()
+        mobiles: dict[int, str | None] = {}
+        for project_id, mobile in rows:
+            mobiles.setdefault(int(project_id), mobile)
+        return mobiles
+
+    @staticmethod
+    def _project_out(project: BizProjectModel, director_mobile: str | None = None) -> ProjectOutSchema:
+        out = ProjectOutSchema.model_validate(project)
+        return out.model_copy(update={"director_mobile": mask_mobile(director_mobile)})
+
     async def create_project(self, data: ProjectCreateSchema) -> ProjectOutSchema:
         await require_permission(self.db, "project_manage")
         crud = ProjectCRUD(self.auth, self.db)
@@ -84,7 +121,7 @@ class TenantProjectService:
             }
         )
         # m-05：EXPIRE_ON_COMMIT=True 时 commit 后属性过期，先生成响应再提交
-        out = ProjectOutSchema.model_validate(project)
+        out = self._project_out(project)
         project_id = project.id
         project_tenant_id = project.tenant_id
         project_code_val = project.project_code
@@ -138,7 +175,8 @@ class TenantProjectService:
             {"project_manage", "project_member_assign", "tenant_node_ext_manage", "tenant_evidence_export"},
         ):
             await require_project_role(self.db, project_id)
-        return ProjectOutSchema.model_validate(project)
+        mobiles = await self._director_mobile_map([project.id])
+        return self._project_out(project, mobiles.get(project.id))
 
     async def update_project(self, project_id: int, data: ProjectUpdateSchema) -> ProjectOutSchema:
         """编辑项目基础字段（project_code 不可修改；已竣工项目禁止编辑）。"""
@@ -192,7 +230,8 @@ class TenantProjectService:
             tenant_id=project.tenant_id,
             detail={"project_id": project.id, "updated_fields": sorted(payload.keys())},
         )
-        out = ProjectOutSchema.model_validate(project)
+        mobiles = await self._director_mobile_map([project.id])
+        out = self._project_out(project, mobiles.get(project.id))
         await self.db.commit()
         return out
 
@@ -231,7 +270,8 @@ class TenantProjectService:
                 "actual_completion_date": completion_date.isoformat() if completion_date else None,
             },
         )
-        out = ProjectOutSchema.model_validate(project)
+        mobiles = await self._director_mobile_map([project.id])
+        out = self._project_out(project, mobiles.get(project.id))
         await self.db.commit()
         return out
 
@@ -242,7 +282,8 @@ class TenantProjectService:
             {"project_manage", "project_member_assign", "tenant_node_ext_manage", "tenant_evidence_export"},
         ):
             projects = await ProjectCRUD(self.auth, self.db).get_list()
-            return [ProjectOutSchema.model_validate(project) for project in projects]
+            mobile_map = await self._director_mobile_map([project.id for project in projects])
+            return [self._project_out(project, mobile_map.get(project.id)) for project in projects]
         context = TenantRequestContext.get()
         if context is None or context.tenant_id is None or context.member_id is None:
             raise CustomException(msg="缺少租户成员上下文", code=RET.FORBIDDEN.code)
@@ -266,7 +307,8 @@ class TenantProjectService:
             .scalars()
             .all()
         )
-        return [ProjectOutSchema.model_validate(project) for project in projects]
+        mobile_map = await self._director_mobile_map([project.id for project in projects])
+        return [self._project_out(project, mobile_map.get(project.id)) for project in projects]
 
     async def _member_out(self, appointment: BizProjectMemberModel) -> ProjectMemberOutSchema:
         out = ProjectMemberOutSchema.model_validate(appointment)
