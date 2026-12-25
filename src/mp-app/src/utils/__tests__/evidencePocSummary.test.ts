@@ -29,8 +29,6 @@ describe('buildEvidencePocSummary', () => {
       location,
       upload: {
         sessionId: 'session-not-exported',
-        remoteKey: 'evidence/1/42/session.mp4',
-        remoteVersionId: 'version-1',
         legalHoldStatus: 'ON',
       },
       uploadState: 'interrupted',
@@ -48,6 +46,7 @@ describe('buildEvidencePocSummary', () => {
       compressionRatio: 0.25,
     })
     expect(summary.location).toEqual({ status: 'success', accuracyMeters: 12 })
+    expect(summary.upload).toEqual({ legalHoldStatus: 'ON' })
     expect(summary.progress).toEqual({ state: 'interrupted', received: 1, total: 4, percent: 25 })
     expect(serialized).not.toContain('/private/')
     expect(serialized).not.toContain('secret-token')

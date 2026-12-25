@@ -10,6 +10,7 @@ from app.modules.monitor.health.controller import HealthRouter
 from app.modules.monitor.online.controller import OnlineRouter
 from app.modules.monitor.server.controller import ServerRouter
 from app.modules.mp.evidence.controller import EvidenceUploadRouter
+from app.modules.mp.evidence.media_controller import EvidenceMediaRouter
 from app.modules.ops.dbconsole.controller import DbConsoleRouter
 from app.modules.ops.ssh.controller import SshRouter
 from app.modules.platform.enterprise.controller import EnterpriseRouter
@@ -33,6 +34,7 @@ from app.modules.task.storage.browse.controller import StorageBrowseRouter
 from app.modules.task.storage.node.controller import StorageNodeRouter
 from app.modules.task.storage.transfer.controller import StorageTransferRouter
 from app.modules.task.storage.workflow.controller import StorageWorkflowRouter
+from app.modules.tenant.evidence.controller import TenantEvidenceRouter
 from app.modules.tenant.member.controller import TenantMemberRouter
 from app.modules.tenant.node_ext.controller import TenantBaselineRouter
 from app.modules.tenant.project.controller import TenantProjectRouter
@@ -71,9 +73,15 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
     "/ai": [ChatRouter],
     "/generator": [GenRouter],
     "/common": [FileRouter],
-    "/mp": [EvidenceUploadRouter],
+    "/mp": [EvidenceUploadRouter, EvidenceMediaRouter],
     "/ops": [SshRouter, DbConsoleRouter],
-    "/tenant": [TenantMemberRouter, TenantProjectRouter, TenantProjectNodeRouter, TenantBaselineRouter],
+    "/tenant": [
+        TenantMemberRouter,
+        TenantProjectRouter,
+        TenantProjectNodeRouter,
+        TenantBaselineRouter,
+        TenantEvidenceRouter,
+    ],
     "/platform": [EnterpriseRouter, PlatformUserAdminRouter, NodeLibraryRouter],
 }
 

@@ -30,7 +30,7 @@ def seed_tables():
 
 
 def make_dataset():
-    """覆盖全部 15 个删除步骤的确定性虚构数据集。"""
+    """覆盖全部 20 个删除步骤的确定性虚构数据集。"""
     return {
         "plat_enterprise": [
             {"id": 1, "name": "E2E企业甲", "enterprise_code": "ENT-1"},   # 测试企业
@@ -68,6 +68,30 @@ def make_dataset():
         "biz_project": [
             {"id": 31, "tenant_id": 1, "name": "基坑项目", "project_code": "P-1"},
             {"id": 32, "tenant_id": 2, "name": "主体项目", "project_code": "P-2"},
+        ],
+        "biz_project_node": [
+            {"id": 141, "tenant_id": 1, "project_id": 31, "baseline_version_id": 101,
+             "standard_node_id": 111, "tenant_node_ext_id": 131},  # 测试企业→删
+            {"id": 142, "tenant_id": 2, "project_id": 32, "baseline_version_id": 103,
+             "standard_node_id": 113, "tenant_node_ext_id": 132},  # 未判定→留
+        ],
+        "biz_project_node_review": [
+            {"id": 151, "tenant_id": 1, "project_id": 31, "project_node_id": 141},  # 测试→删
+            {"id": 152, "tenant_id": 2, "project_id": 32, "project_node_id": 142},  # 未判定→留
+        ],
+        "biz_evidence_upload_session": [
+            {"id": 161, "tenant_id": 1, "project_id": 31},  # 测试→删
+            {"id": 162, "tenant_id": 2, "project_id": 32},  # 未判定→留
+        ],
+        "biz_evidence_upload_chunk": [
+            {"id": 171, "tenant_id": 1, "session_id": 161},  # 测试→删
+            {"id": 172, "tenant_id": 2, "session_id": 162},  # 未判定→留
+        ],
+        "biz_evidence_media": [
+            {"id": 181, "tenant_id": 1, "project_id": 31, "project_node_id": 141,
+             "upload_session_id": 161, "object_key": "secret-object-key"},
+            {"id": 182, "tenant_id": 2, "project_id": 32, "project_node_id": 142,
+             "upload_session_id": 162, "object_key": "secret-unclassified-key"},
         ],
         "biz_project_baseline_lock": [
             {"id": 121, "tenant_id": 1, "project_id": 31, "baseline_version_id": 101},
@@ -196,6 +220,11 @@ def test_only_positively_matched_rows_selected(seed_tables):
     assert plan.membership_only_user_count == 1         # follower 保留
     assert plan.delete_ids["biz_project"] == (31,)      # 未判定企业的项目不删
     assert plan.delete_ids["biz_tenant_member"] == (21, 22, 24)
+    assert plan.delete_ids["biz_project_node"] == (141,)
+    assert plan.delete_ids["biz_project_node_review"] == (151,)
+    assert plan.delete_ids["biz_evidence_upload_session"] == (161,)
+    assert plan.delete_ids["biz_evidence_upload_chunk"] == (171,)
+    assert plan.delete_ids["biz_evidence_media"] == (181,)
     assert plan.delete_ids["plat_enterprise"] == (1,)
     assert plan.role_link_user_ids == (12,)
 
@@ -208,6 +237,11 @@ def test_unclassified_rows_preserved(seed_tables):
     assert plan.preserved_counts["sys_user"] == 4
     assert plan.preserved_counts["biz_tenant_member"] == 2
     assert plan.preserved_counts["sys_user_roles"] == 2
+    assert plan.preserved_counts["biz_project_node"] == 1
+    assert plan.preserved_counts["biz_project_node_review"] == 1
+    assert plan.preserved_counts["biz_evidence_upload_session"] == 1
+    assert plan.preserved_counts["biz_evidence_upload_chunk"] == 1
+    assert plan.preserved_counts["biz_evidence_media"] == 1
 
 
 def test_shared_user_conflict_skipped(seed_tables):
@@ -269,8 +303,9 @@ def test_execute_deletes_in_dependency_order_and_commits(seed_tables):
     assert conn.txn_exit is None  # 事务正常提交
     for entry in report["deletions"]:
         assert entry["deleted"] == entry["planned"], entry["table"]
-    assert report["deletions"][0]["table"] == "biz_project_baseline_lock"
+    assert report["deletions"][0]["table"] == "biz_evidence_media"
     assert report["deletions"][-1]["table"] == "plat_node_baseline_version"
+    assert len(ri.DELETE_STEPS) == 20
 
 
 def test_rollback_on_error(seed_tables):
@@ -304,6 +339,16 @@ def test_execute_deletes_only_planned_ids(seed_tables):
             assert ids == {121}
         elif table == "biz_tenant_node_ext":
             assert ids == {131}
+        elif table == "biz_project_node":
+            assert ids == {141}
+        elif table == "biz_project_node_review":
+            assert ids == {151}
+        elif table == "biz_evidence_upload_session":
+            assert ids == {161}
+        elif table == "biz_evidence_upload_chunk":
+            assert ids == {171}
+        elif table == "biz_evidence_media":
+            assert ids == {181}
         else:
             assert ids and 2 not in ids and 13 not in ids and 14 not in ids and 15 not in ids
 
@@ -468,7 +513,8 @@ def test_output_contains_no_row_level_details(seed_tables):
     )
     blob = ri.render_json(report) + ri.render_table(report)
     for leaked in ("E2E企业甲", "隔离-A", "adr_member", "adr_shared", "follower", "plain_user",
-                   "ENT-1", "ENT-2", "mysql", "password", "pymysql"):
+                   "ENT-1", "ENT-2", "secret-object-key", "secret-unclassified-key",
+                   "mysql", "password", "pymysql"):
         assert leaked not in blob, leaked
     # 无 id 列表/行级键
     def walk(node):
@@ -556,6 +602,11 @@ def _create_sqlite_fk_engine(db_path):
     import sqlalchemy as sa
 
     from app.core.base_model import MappedBase
+    from app.modules.mp.evidence.model import (
+        BizEvidenceMediaModel,
+        BizEvidenceUploadChunkModel,
+        BizEvidenceUploadSessionModel,
+    )
     from app.modules.platform.enterprise.model import EnterpriseModel
     from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel, PlatStandardNodeModel
     from app.modules.system.auth.model import SysUserWxBindingModel
@@ -563,6 +614,7 @@ def _create_sqlite_fk_engine(db_path):
     from app.modules.system.position.model import PositionModel  # noqa: F401
     from app.modules.system.role.model import RoleModel
     from app.modules.system.user.model import UserModel
+    from app.modules.task.storage.node.model import StorageNodeModel
     from app.modules.tenant.member.model import (
         BizTenantAdminModel,
         BizTenantAdminPermissionModel,
@@ -575,6 +627,7 @@ def _create_sqlite_fk_engine(db_path):
         BizProjectMemberModel,
         BizProjectModel,
     )
+    from app.modules.tenant.project_node.model import BizProjectNodeModel, BizProjectNodeReviewModel
 
     tables = [
         DeptModel.__table__,
@@ -593,6 +646,12 @@ def _create_sqlite_fk_engine(db_path):
         BizProjectMemberHazardModel.__table__,
         BizTenantNodeExtModel.__table__,
         BizProjectBaselineLockModel.__table__,
+        StorageNodeModel.__table__,
+        BizProjectNodeModel.__table__,
+        BizProjectNodeReviewModel.__table__,
+        BizEvidenceUploadSessionModel.__table__,
+        BizEvidenceUploadChunkModel.__table__,
+        BizEvidenceMediaModel.__table__,
     ]
     user_roles_table = MappedBase.metadata.tables["sys_user_roles"]
     engine = sa.create_engine(f"sqlite:///{db_path}")
@@ -621,6 +680,12 @@ def _create_sqlite_fk_engine(db_path):
         "ProjectMemberHazard": BizProjectMemberHazardModel,
         "TenantNodeExt": BizTenantNodeExtModel,
         "ProjectBaselineLock": BizProjectBaselineLockModel,
+        "StorageNode": StorageNodeModel,
+        "ProjectNode": BizProjectNodeModel,
+        "NodeReview": BizProjectNodeReviewModel,
+        "UploadSession": BizEvidenceUploadSessionModel,
+        "UploadChunk": BizEvidenceUploadChunkModel,
+        "Media": BizEvidenceMediaModel,
     }
     return engine, models
 
@@ -639,8 +704,9 @@ def test_fetch_dataset_reads_physical_rows_without_is_deleted_filter(seed_tables
 
 
 def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
-    """隔离 SQLite 真实开启 PRAGMA foreign_keys=ON，经真实 _fetch_dataset 验证 15 步零外键冲突。"""
+    """隔离 SQLite 真实开启 PRAGMA foreign_keys=ON，经真实 _fetch_dataset 验证 20 步零外键冲突。"""
     import uuid as uuid_lib
+    from datetime import UTC, datetime
 
     import sqlalchemy as sa
 
@@ -703,6 +769,39 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
                     {"id": 122, "tenant_id": 2, "project_id": 32, "baseline_version_id": 102, "lock_version": 1, "status": 0, "uuid": uuid_lib.uuid4().hex, "is_deleted": False},
                 ]
             ))
+            conn.execute(sa.insert(m["StorageNode"]).values(id=901, name="E2E-S3", protocol="s3", port=443, status=0, uuid=uuid_lib.uuid4().hex, is_deleted=False))
+            conn.execute(sa.insert(m["ProjectNode"]).values(
+                id=141, tenant_id=1, project_id=31, node_source="baseline", standard_node_id=111,
+                tenant_node_ext_id=131, baseline_version_id=101, node_code="A-1-1", category_code="01",
+                stage_code="01", capture_mode="P", min_duty_role="SA", process_name="节点1", site_part="部位1",
+                node_status="pending", has_defect=False, lock_version=0, uuid=uuid_lib.uuid4().hex, is_deleted=False,
+            ))
+            conn.execute(sa.insert(m["NodeReview"]).values(
+                id=151, tenant_id=1, project_id=31, project_node_id=141, reviewer_user_id=12,
+                reviewer_role="SZ", review_type="annotation", content="批注", project_status_at_review=0,
+                uuid=uuid_lib.uuid4().hex, is_deleted=False,
+            ))
+            conn.execute(sa.insert(m["UploadSession"]).values(
+                id=161, tenant_id=1, project_id=31, storage_node_id=901, filename="E2E-1.jpg",
+                normalized_ext=".jpg", file_size=10, sha256="a" * 64, content_type="image/jpeg",
+                chunk_size=5, total_chunks=1, temp_path="/tmp/e2e-1.tmp", status="done",
+                expires_at=datetime.now(UTC), remote_key="evidence/1/31/161.jpg",
+                legal_hold_status="pending", lock_version=1, uuid=uuid_lib.uuid4().hex, is_deleted=False,
+            ))
+            conn.execute(sa.insert(m["UploadChunk"]).values(
+                id=171, tenant_id=1, session_id=161, chunk_index=0, chunk_size=5, sha256="a" * 64,
+                uuid=uuid_lib.uuid4().hex, is_deleted=False,
+            ))
+            conn.execute(sa.insert(m["Media"]).values(
+                id=181, tenant_id=1, project_id=31, project_node_id=141, upload_session_id=161,
+                object_key="evidence/1/31/161.jpg", version_id="v1", status="sealed",
+                integrity_status="valid", lock_status="pending", project_code="P-1", category_code="01",
+                stage_code="01", node_code="A-1-1", capture_mode="P", media_kind="photo",
+                shot_at=datetime.now(UTC), shooter_emp_no="E2E-001", related_doc_nos="",
+                core_risk_brief="brief", media_guid=uuid_lib.uuid4().hex, sha256="a" * 64,
+                uploader_emp_no="E2E-001", storage_path="E2E/P-1/01/A-1-1/photo", is_accident=False,
+                uuid=uuid_lib.uuid4().hex, is_deleted=False,
+            ))
 
         with engine.begin() as conn:
             dataset, _missing = ri._fetch_dataset(conn, DB)
@@ -711,6 +810,11 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
             assert deleted["biz_project_baseline_lock"] == 1
             assert deleted["plat_enterprise"] == 1
             assert deleted["plat_node_baseline_version"] == 1
+            assert deleted["biz_evidence_media"] == 1
+            assert deleted["biz_project_node_review"] == 1
+            assert deleted["biz_evidence_upload_chunk"] == 1
+            assert deleted["biz_evidence_upload_session"] == 1
+            assert deleted["biz_project_node"] == 1
 
         with engine.connect() as conn:
             assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_enterprise")).scalar_one() == 1
@@ -719,6 +823,11 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
             assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_node_baseline_version")).scalar_one() == 1
             assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_standard_node")).scalar_one() == 1
             assert conn.execute(sa.text("SELECT COUNT(*) FROM biz_project_baseline_lock")).scalar_one() == 1
+            for table in (
+                "biz_evidence_media", "biz_project_node_review", "biz_evidence_upload_chunk",
+                "biz_evidence_upload_session", "biz_project_node",
+            ):
+                assert conn.execute(sa.text(f"SELECT COUNT(*) FROM {table}")).scalar_one() == 0
     finally:
         engine.dispose()
 
@@ -836,3 +945,108 @@ def test_soft_deleted_rows_real_sqlite_fk_and_guards(seed_tables, tmp_path):
             assert set(conn.execute(sa.text("SELECT id FROM biz_tenant_node_ext")).scalars()) == {132}
     finally:
         engine.dispose()
+
+
+# ---------------------------------------------------------------- T-0032 五表治理
+
+
+def test_delete_steps_cover_five_new_tables_before_restricted_parents():
+    """media/review/chunk/session/node 显式入列，且严格先于 RESTRICT 父行与现有父步骤。"""
+    steps = list(ri.DELETE_STEPS)
+    idx = {table: i for i, table in enumerate(steps)}
+    new_tables = (
+        "biz_evidence_media",
+        "biz_project_node_review",
+        "biz_evidence_upload_chunk",
+        "biz_evidence_upload_session",
+        "biz_project_node",
+    )
+    for table in new_tables:
+        assert table in idx
+    for child, parent in (
+        ("biz_evidence_media", "biz_project_node"),
+        ("biz_evidence_media", "biz_evidence_upload_session"),
+        ("biz_evidence_media", "biz_project"),
+        ("biz_project_node_review", "biz_project_node"),
+        ("biz_project_node_review", "biz_project"),
+        ("biz_evidence_upload_chunk", "biz_evidence_upload_session"),
+        ("biz_evidence_upload_session", "biz_project"),
+        ("biz_project_node", "biz_project"),
+        ("biz_project_node", "biz_tenant_node_ext"),
+        ("biz_project_node", "plat_standard_node"),
+        ("biz_project_node", "plat_node_baseline_version"),
+    ):
+        assert idx[child] < idx[parent], (child, parent)
+    for table in new_tables:
+        assert idx[table] < idx["biz_project_baseline_lock"]
+        assert idx[table] < idx["biz_project_member"]
+
+
+def test_project_node_baseline_version_restrict_conflict_preserved(seed_tables):
+    """未判定租户项目节点直接引用测试基线版本：跳过版本并保留冲突计数。"""
+    dataset = make_dataset()
+    dataset["biz_project_baseline_lock"] = [
+        row for row in dataset["biz_project_baseline_lock"] if row["baseline_version_id"] != 101
+    ]
+    dataset["biz_tenant_node_ext"] = [
+        row for row in dataset["biz_tenant_node_ext"] if row["base_version_id"] != 101
+    ]
+    dataset["biz_project_node"].append({
+        "id": 143, "tenant_id": 2, "project_id": 32, "baseline_version_id": 101,
+        "standard_node_id": 113, "tenant_node_ext_id": 132,
+    })
+    plan = make_plan(seed_tables, dataset)
+    assert plan.baseline_version_ids == ()
+    assert plan.conflict_baseline_version_count == 2  # 101(节点直接引用) + 102(锁引用)
+    assert 101 not in plan.delete_ids["plat_node_baseline_version"]
+    assert plan.delete_ids["plat_standard_node"] == ()
+    assert plan.delete_ids["biz_project_node"] == (141,)  # 未判定租户节点 142/143 保留
+
+
+def test_project_node_standard_node_restrict_conflict_preserved(seed_tables):
+    """未判定租户项目节点经 standard_node 间接引用测试版本：同样保留版本/标准节点。"""
+    dataset = make_dataset()
+    dataset["biz_project_baseline_lock"] = [
+        row for row in dataset["biz_project_baseline_lock"] if row["baseline_version_id"] != 101
+    ]
+    dataset["biz_tenant_node_ext"] = [
+        row for row in dataset["biz_tenant_node_ext"] if row["base_version_id"] != 101
+    ]
+    dataset["plat_node_baseline_version"].append(
+        {"id": 104, "version_code": "E2E-v104", "name": "E2E间接基线"}
+    )
+    dataset["plat_standard_node"].append(
+        {"id": 114, "version_id": 104, "node_code": "A-1-1", "process_name": "节点4"}
+    )
+    dataset["biz_project_node"].append({
+        "id": 143, "tenant_id": 2, "project_id": 32, "baseline_version_id": None,
+        "standard_node_id": 114, "tenant_node_ext_id": 132,
+    })
+    plan = make_plan(seed_tables, dataset)
+    assert plan.baseline_version_ids == (101,)
+    assert plan.conflict_baseline_version_count == 2  # 102 + 104
+    assert 104 not in plan.delete_ids["plat_node_baseline_version"]
+    assert plan.delete_ids["plat_standard_node"] == (111,)
+    assert 114 not in plan.delete_ids["plat_standard_node"]
+
+
+def test_new_tables_reset_report_aggregate_only(seed_tables):
+    """新增五表仅输出聚合计划/删除计数，不含行级标识或对象键。"""
+    dataset = make_dataset()
+    dataset["biz_evidence_upload_session"][0]["filename"] = "E2E-secret-filename.jpg"
+    plan = make_plan(seed_tables, dataset)
+    report = ri.build_reset_report(
+        plan, environment="dev", database=DB, prefixes=PREFIXES,
+        execute=True, deleted_counts=dict.fromkeys(ri.DELETE_STEPS, 1),
+    )
+    by_table = {entry["table"]: entry for entry in report["deletions"]}
+    for table in (
+        "biz_evidence_media", "biz_project_node_review", "biz_evidence_upload_chunk",
+        "biz_evidence_upload_session", "biz_project_node",
+    ):
+        assert table in by_table
+        assert set(by_table[table]) == {"table", "planned", "deleted"}
+        assert by_table[table]["planned"] == 1
+    blob = ri.render_json(report) + ri.render_table(report)
+    for leaked in ("secret-object-key", "secret-unclassified-key", "E2E-secret-filename.jpg"):
+        assert leaked not in blob, leaked

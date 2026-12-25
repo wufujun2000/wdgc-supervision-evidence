@@ -65,6 +65,17 @@ def _create_member_and_login(
     return uid, member, hdr
 
 
+def _mp_headers(headers: dict[str, str]) -> dict[str, str]:
+    """将登录会话切换为小程序 channel=mp，供 require_mp_channel 保护的现场提交/销项接口使用。"""
+    session_id = decode_access_token(_token(headers)).sub
+    key = f"user_session:{session_id}"
+    session = json.loads(_mock_redis_store[key])
+    session["channel"] = "mp"
+    _mock_redis_store[key] = json.dumps(session).encode()
+    return headers
+
+
+
 def _find_menu_ids(client: TestClient, admin_headers: dict, perms: set[str]) -> list[int]:
     tree = client.get("/system/menu/tree", headers=admin_headers).json()["data"]
     found: list[int] = []
@@ -161,16 +172,21 @@ class TestT0019PermissionsAndIsolation:
         assert test_client.get("/tenant/owner-audit", headers=hdr_adm).status_code == 200
         assert test_client.get("/tenant/owner-audit", headers=hdr_oa).status_code == 200
 
-        logs_resp = test_client.get("/tenant/audit-logs", headers=hdr_adm)
+        logs_resp = test_client.get("/tenant/audit-logs", params={"page_size": 100}, headers=hdr_adm)
         assert logs_resp.status_code == 200, logs_resp.text
-        logs = logs_resp.json()["data"]
-        assert logs
+        logs_page = logs_resp.json()["data"]
+        logs = logs_page["items"]
+        assert logs and logs_page["total"] >= len(logs)
         assert all(row["tenant_id"] == ent_a["id"] and row["source"] == "tenant" for row in logs)
         assert all(row["tenant_id"] != ent_b["id"] for row in logs)
 
-        filtered = test_client.get("/tenant/audit-logs", params={"event_type": "admin_grant"}, headers=hdr_adm)
+        filtered = test_client.get(
+            "/tenant/audit-logs", params={"event_type": "admin_grant", "page_size": 100}, headers=hdr_adm
+        )
         assert filtered.status_code == 200
-        assert all(row["event_type"] == "admin_grant" for row in filtered.json()["data"])
+        filtered_items = filtered.json()["data"]["items"]
+        assert filtered_items
+        assert all(row["event_type"] == "admin_grant" for row in filtered_items)
 
     def test_node_ext_manage_and_t06_read_tightening(
         self, test_client: TestClient, auth_headers: dict
@@ -448,6 +464,8 @@ class TestT0019BusinessGatesAndMpAuth:
         _, m_sp, hdr_sp = _create_member_and_login(test_client, auth_headers, hdr_o)
         _, m_sa1, hdr_sa1 = _create_member_and_login(test_client, auth_headers, hdr_o)
         _, m_sa2, hdr_sa2 = _create_member_and_login(test_client, auth_headers, hdr_o)
+        for _hdr in (hdr_sz, hdr_sp, hdr_sa1, hdr_sa2):
+            _mp_headers(_hdr)
 
         # 新建项目处于 筹备中(2)
         prj = test_client.post("/tenant/projects", json={"name": "门禁测试项目", "status": 2}, headers=hdr_o).json()["data"]
@@ -816,6 +834,7 @@ class TestT0019ProjectArchiveAndLifecycle:
         _, m_sz, hdr_sz = _create_member_and_login(test_client, auth_headers, hdr_o)
         _, m_sa1, hdr_sa1 = _create_member_and_login(test_client, auth_headers, hdr_o)
         _, m_sa2, hdr_sa2 = _create_member_and_login(test_client, auth_headers, hdr_o)
+        _mp_headers(hdr_sa1)
 
         # 存量项目 P1 锁定 v1 并创建空白节点
         p1 = test_client.post("/tenant/projects", json={"name": "存量锁v1项目", "status": 2}, headers=hdr_o).json()["data"]

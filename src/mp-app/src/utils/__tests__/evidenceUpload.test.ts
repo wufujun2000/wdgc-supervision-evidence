@@ -29,8 +29,6 @@ function sessionOf(overrides: Partial<EvidenceMultipartSession> = {}): EvidenceM
     total_chunks: 3,
     received_chunks: [],
     expires_at: null,
-    remote_key: null,
-    remote_version_id: null,
     legal_hold_status: null,
     error_message: null,
     ...overrides,
@@ -75,8 +73,6 @@ class FakeEvidenceApi implements EvidenceMultipartClient {
     this.session = {
       ...this.session,
       status: 'done',
-      remote_key: 'evidence/key.jpg',
-      remote_version_id: 'version-1',
       legal_hold_status: 'none',
     }
     return requestOf(this.session)
@@ -178,8 +174,6 @@ describe('evidenceUpload', () => {
     expect(progress.at(-1)).toEqual({ received: 3, total: 3, percent: 100 })
     expect(result).toEqual({
       sessionId: 'session-1',
-      remoteKey: 'evidence/key.jpg',
-      remoteVersionId: 'version-1',
       legalHoldStatus: 'none',
     })
     expect(storage.values.size).toBe(0)
@@ -316,7 +310,7 @@ describe('evidenceUpload', () => {
     expect(storage.values.size).toBe(1)
   })
 
-  it('polls remote_uploading until done, returns remote fields, and clears storage', async () => {
+  it('polls remote_uploading until done, returns session and legal hold status, and clears storage', async () => {
     const { api, storage, dependencies, options } = fixture()
     api.complete.mockImplementationOnce(() => {
       api.session = { ...api.session, status: 'remote_uploading' }
@@ -327,17 +321,16 @@ describe('evidenceUpload', () => {
       .mockImplementationOnce(() => requestOf({
         ...api.session,
         status: 'done',
-        remote_key: 'evidence/final.jpg',
-        remote_version_id: 'version-final',
         legal_hold_status: 'active',
       }))
 
     const result = await uploadEvidenceFile(options, dependencies)
 
     expect(api.get).toHaveBeenCalledTimes(2)
-    expect(result.remoteKey).toBe('evidence/final.jpg')
-    expect(result.remoteVersionId).toBe('version-final')
-    expect(result.legalHoldStatus).toBe('active')
+    expect(result).toEqual({
+      sessionId: 'session-1',
+      legalHoldStatus: 'active',
+    })
     expect(storage.values.size).toBe(0)
   })
 
@@ -349,8 +342,6 @@ describe('evidenceUpload', () => {
       .mockImplementationOnce(() => requestOf({
         ...api.session,
         status: 'done',
-        remote_key: 'evidence/timeout.jpg',
-        remote_version_id: 'version-timeout',
         legal_hold_status: 'none',
       }))
 
@@ -361,8 +352,6 @@ describe('evidenceUpload', () => {
     expect(api.get).toHaveBeenNthCalledWith(1, 'session-1')
     expect(result).toEqual({
       sessionId: 'session-1',
-      remoteKey: 'evidence/timeout.jpg',
-      remoteVersionId: 'version-timeout',
       legalHoldStatus: 'none',
     })
     expect(storage.values.size).toBe(0)
@@ -376,8 +365,6 @@ describe('evidenceUpload', () => {
       .mockImplementationOnce(() => requestOf({
         ...api.session,
         status: 'done',
-        remote_key: 'evidence/conflict.jpg',
-        remote_version_id: 'version-conflict',
         legal_hold_status: 'active',
       }))
 
@@ -385,9 +372,10 @@ describe('evidenceUpload', () => {
 
     expect(api.complete).toHaveBeenCalledTimes(1)
     expect(api.get).toHaveBeenCalledTimes(2)
-    expect(result.remoteKey).toBe('evidence/conflict.jpg')
-    expect(result.remoteVersionId).toBe('version-conflict')
-    expect(result.legalHoldStatus).toBe('active')
+    expect(result).toEqual({
+      sessionId: 'session-1',
+      legalHoldStatus: 'active',
+    })
     expect(storage.values.size).toBe(0)
   })
 

@@ -97,8 +97,6 @@ export function buildEvidencePocSummary(params: EvidencePocSummaryParams) {
     },
     upload: params.upload
       ? {
-          remoteKey: params.upload.remoteKey,
-          remoteVersionId: params.upload.remoteVersionId,
           legalHoldStatus: params.upload.legalHoldStatus,
         }
       : null,

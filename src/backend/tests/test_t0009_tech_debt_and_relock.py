@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import sys
 import uuid
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from app.core.base_model import MappedBase
 from app.core.database import async_db_session
 from app.core.dependencies import websocket_authenticate
 from app.core.exceptions import CustomException
+from app.core.security import decode_access_token
 from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel, PlatStandardNodeModel
 from app.modules.platform.node_library.schema import BaselineVersionCreateSchema, StandardNodeRowSchema
 from app.modules.platform.node_library.service import BaselineService
@@ -44,6 +46,17 @@ def _load_seed_module():
     sys.modules["seed_test_baseline_v09_under_test"] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+def _mp_headers(headers: dict[str, str]) -> dict[str, str]:
+    """将登录会话切换为小程序 channel=mp，供 require_mp_channel 保护的现场提交/销项接口使用。"""
+    token = headers["Authorization"].removeprefix("Bearer ")
+    session_id = decode_access_token(token).sub
+    key = f"user_session:{session_id}"
+    session = json.loads(_mock_redis_store[key])
+    session["channel"] = "mp"
+    _mock_redis_store[key] = json.dumps(session).encode()
+    return headers
 
 
 def _publish_baseline(version_code: str, nodes: list[StandardNodeRowSchema]) -> tuple[int, dict[str, int]]:
@@ -90,7 +103,7 @@ class TestT0009TechDebtAndRelock:
         test_client.post(
             f"/tenant/projects/{pid}/members", json={"member_id": m_sa["id"], "role_code": "SA"}, headers=hdr_o
         )
-        hdr_sa = _login(test_client, u_sa, p_sa)
+        hdr_sa = _mp_headers(_login(test_client, u_sa, p_sa))
 
         # 确保锁定 v1_id
         test_client.post(

@@ -1,5 +1,6 @@
 """租户侧成员、管理员与所有权控制器（/api/v1/tenant，ADR-001）。"""
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, status
@@ -8,7 +9,7 @@ from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.response import ResponseSchema, SuccessResponse
-from app.core.base_schema import AuthSchema
+from app.core.base_schema import AuthSchema, PageResultSchema
 from app.core.dependencies import db_getter, get_current_user, redis_getter
 from app.core.router_class import OperationLogRoute
 from app.modules.platform.member.schema import MemberOutSchema, OwnerAuditOutSchema, OwnerTransferOutSchema, OwnerTransferSchema
@@ -126,12 +127,29 @@ async def list_owner_audit_controller(
     return SuccessResponse(data=[OwnerAuditOutSchema.model_validate(row) for row in result], msg="查询所有权审计成功")
 
 
-@TenantMemberRouter.get("/audit-logs", summary="查询本企业审计日志", response_model=ResponseSchema[list[TenantIdentityAuditOutSchema]])
+@TenantMemberRouter.get(
+    "/audit-logs",
+    summary="查询本企业审计日志",
+    response_model=ResponseSchema[PageResultSchema[TenantIdentityAuditOutSchema]],
+)
 async def list_tenant_audit_logs_controller(
     auth: Annotated[AuthSchema, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(db_getter)],
+    page_no: Annotated[int, Query(description="页码", ge=1)] = 1,
+    page_size: Annotated[int, Query(description="每页条数", ge=1, le=100)] = 10,
     event_type: Annotated[str | None, Query(description="事件类型过滤")] = None,
-    limit: Annotated[int, Query(description="返回条数上限", ge=1, le=200)] = 100,
+    operator_user_id: Annotated[int | None, Query(description="操作人账号ID", ge=1)] = None,
+    project_id: Annotated[int | None, Query(description="涉及项目ID", ge=1)] = None,
+    start_time: Annotated[datetime | None, Query(description="起始时间（含）")] = None,
+    end_time: Annotated[datetime | None, Query(description="截止时间（含）")] = None,
 ) -> JSONResponse:
-    result = await TenantMemberService(auth, db).list_tenant_audit(event_type=event_type, limit=limit)
+    result = await TenantMemberService(auth, db).list_tenant_audit(
+        page_no=page_no,
+        page_size=page_size,
+        event_type=event_type,
+        operator_user_id=operator_user_id,
+        project_id=project_id,
+        start_time=start_time,
+        end_time=end_time,
+    )
     return SuccessResponse(data=result, msg="查询企业审计日志成功")

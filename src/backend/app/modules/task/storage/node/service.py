@@ -212,6 +212,8 @@ class StorageNodeService:
 
         节点仍由平台管理权限统一配置；项目成员只能在上传/固化证据时间接使用，
         不能通过本方法枚举、修改或测试节点。管理 CRUD 继续使用 get_active_source 的权限过滤。
+        证据链路仅接受启用的 S3 源：指定 ID 时校验启用且为 S3；未指定时只接受启用的默认 S3 源，
+        禁止退化为任一启用源。
         """
         conditions = [StorageNodeModel.is_deleted.is_(False)]
         if source_id is not None:
@@ -220,20 +222,21 @@ class StorageNodeService:
             ).scalars().first()
             if source is None:
                 raise CustomException(msg="该存储源不存在", code=RET.NOT_FOUND.code)
-            if source.status == 1:
+            if source.status != 0:
                 raise CustomException(msg="该存储源已停用")
+            if source.protocol != StorageProtocol.S3.value:
+                raise CustomException(msg="证据存储源必须为 S3 协议")
             return source
 
         enabled = [*conditions, StorageNodeModel.status == 0]
         source = (
             await self.db.execute(select(StorageNodeModel).where(*enabled, StorageNodeModel.is_default.is_(True)))
         ).scalars().first()
-        if source:
-            return source
-        source = (await self.db.execute(select(StorageNodeModel).where(*enabled))).scalars().first()
-        if source:
-            return source
-        raise CustomException(msg="未配置可用的存储源，请先在存储源管理中创建")
+        if source is None:
+            raise CustomException(msg="未配置可用的默认存储源，请先在存储源管理中启用并设置默认 S3 源")
+        if source.protocol != StorageProtocol.S3.value:
+            raise CustomException(msg="默认存储源必须为 S3 协议，请重新设置默认 S3 存储源")
+        return source
 
     async def get_active_sources(self, ids: list[int]) -> list[StorageNodeModel]:
         """批量获取可用存储源：全部存在且启用，任一无效即抛错（一次查询，避免 N+1）。"""

@@ -176,7 +176,7 @@ async function handleUpload() {
   try {
     uploadResult.value = await task
     uploadState.value = 'done'
-    statusText.value = '上传完成，已获取远端对象信息'
+    statusText.value = '上传完成，已获取上传会话信息'
   }
   catch (error) {
     uploadState.value = cancelRequested.value ? 'cancelled' : 'interrupted'
@@ -323,13 +323,10 @@ refreshNetwork()
 
     <view v-if="uploadResult" class="evidence-poc__result">
       <view class="evidence-poc__result-line">
-        对象键：{{ uploadResult.remoteKey || '-' }}
+        会话 ID：{{ uploadResult.sessionId }}
       </view>
-      <view class="evidence-poc__result-line evidence-poc__result-line--spaced">
-        VersionId：{{ uploadResult.remoteVersionId || '-' }}
-      </view>
-      <view class="evidence-poc__result-line evidence-poc__result-line--spaced">
-        Legal Hold：{{ uploadResult.legalHoldStatus || '-' }}
+      <view v-if="uploadResult.legalHoldStatus" class="evidence-poc__result-line evidence-poc__result-line--spaced">
+        Legal Hold：{{ uploadResult.legalHoldStatus }}
       </view>
     </view>
 

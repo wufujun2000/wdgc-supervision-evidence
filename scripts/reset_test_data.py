@@ -20,31 +20,37 @@
   ``is_deleted=0`` 有效行的口径不同）。冲突守卫：
   1. 测试命名用户若同时被非测试/未判定租户引用，跳过该用户并计入
      ``shared_user_skipped``（其在测试租户内的成员行仍随租户链删除）；
-  2. 测试命名基线版本若同时被非测试/未判定租户的 ``biz_project_baseline_lock``
-     或 ``biz_tenant_node_ext`` 引用，跳过该版本及其 ``plat_standard_node`` 并计入
-     ``shared_baseline_version_skipped``。
+  2. 测试命名基线版本若同时被非测试/未判定租户的 ``biz_project_baseline_lock``、
+     ``biz_tenant_node_ext``、``biz_project_node.baseline_version_id`` 或
+     ``biz_project_node.standard_node_id`` 间接引用，跳过该版本及其
+     ``plat_standard_node`` 并计入 ``shared_baseline_version_skipped``。
 - **Redis 有意不支持**：DB2 会话/缓存键清理与 DB1 历史键处置均为单独决策
   事项（DB1 永不可由本脚本触碰），本脚本不含任何 Redis 代码路径。
 - 复用 scripts/data_inventory.py 的分类事实与常量；模块导入与 ``--help``
   不加载环境文件、不连接数据库；错误输出经脱敏，不含密码/连接串/行级明细。
 
-删除范围（依赖安全的 子→父 顺序，15 步）
+删除范围（依赖安全的 子→父 顺序，20 步）
 =========================================
-1.  biz_project_baseline_lock   (tenant_id ∈ 测试企业)
-2.  biz_tenant_node_ext         (tenant_id ∈ 测试企业)
-3.  biz_project_member_hazard   (tenant_id ∈ 测试企业)
-4.  biz_project_member          (tenant_id ∈ 测试企业)
-5.  biz_project                 (tenant_id ∈ 测试企业)
-6.  biz_tenant_admin_permission (tenant_id ∈ 测试企业)
-7.  biz_tenant_admin            (tenant_id ∈ 测试企业)
-8.  biz_tenant_owner            (tenant_id ∈ 测试企业)
-9.  biz_tenant_member           (tenant_id ∈ 测试企业)
-10. sys_user_wx_binding         (user_id ∈ 待删测试用户)
-11. sys_user_roles              (user_id ∈ 待删测试用户)
-12. sys_user                    (前缀命中且通过冲突守卫的测试用户；种子用户永不删除)
-13. plat_enterprise             (前缀命中的测试企业)
-14. plat_standard_node          (version_id ∈ 待删测试基线版本)
-15. plat_node_baseline_version  (前缀命中且通过冲突守卫的测试基线版本)
+1.  biz_evidence_media          (tenant_id ∈ 测试企业；先于 node/session/project，RESTRICT)
+2.  biz_project_node_review     (tenant_id ∈ 测试企业；先于 node/project，RESTRICT)
+3.  biz_evidence_upload_chunk   (tenant_id ∈ 测试企业；先于 session，显式删除不借 CASCADE)
+4.  biz_evidence_upload_session (tenant_id ∈ 测试企业；先于 project，RESTRICT)
+5.  biz_project_node            (tenant_id ∈ 测试企业；先于 project/node_ext/standard_node/版本，RESTRICT)
+6.  biz_project_baseline_lock   (tenant_id ∈ 测试企业)
+7.  biz_tenant_node_ext         (tenant_id ∈ 测试企业)
+8.  biz_project_member_hazard   (tenant_id ∈ 测试企业)
+9.  biz_project_member          (tenant_id ∈ 测试企业)
+10. biz_project                 (tenant_id ∈ 测试企业)
+11. biz_tenant_admin_permission (tenant_id ∈ 测试企业)
+12. biz_tenant_admin            (tenant_id ∈ 测试企业)
+13. biz_tenant_owner            (tenant_id ∈ 测试企业)
+14. biz_tenant_member           (tenant_id ∈ 测试企业)
+15. sys_user_wx_binding         (user_id ∈ 待删测试用户)
+16. sys_user_roles              (user_id ∈ 待删测试用户)
+17. sys_user                    (前缀命中且通过冲突守卫的测试用户；种子用户永不删除)
+18. plat_enterprise             (前缀命中的测试企业)
+19. plat_standard_node          (version_id ∈ 待删测试基线版本)
+20. plat_node_baseline_version  (前缀命中且通过冲突守卫的测试基线版本)
 
 有意不删除（保留并计数）：测试命名的 sys_role/sys_menu/sys_param/sys_dict/
 sys_dept/sys_version 等系统行、plat_owner_transfer_audit 与 plat_identity_audit
@@ -87,6 +93,10 @@ InventoryError = inv.InventoryError
 _load_backend = inv._load_backend  # 复用后端延迟加载（仅真实执行路径调用）
 
 # 依赖安全的 子→父 删除顺序（依据模型 FK：
+# media→project_node/upload_session/project(RESTRICT)；
+# review→project_node/project(RESTRICT)；
+# chunk→session(CASCADE，仍显式先删)；session→project(RESTRICT)/storage_node(RESTRICT)；
+# project_node→project/standard_node/tenant_node_ext/baseline_version(RESTRICT)；
 # baseline_lock→project/enterprise/baseline_version(RESTRICT)；
 # node_ext→enterprise/baseline_version(RESTRICT)；
 # hazard→project_member(CASCADE)；project_member→project/member(RESTRICT)；
@@ -94,6 +104,11 @@ _load_backend = inv._load_backend  # 复用后端延迟加载（仅真实执行�
 # member→enterprise(RESTRICT)/user(CASCADE)；wx_binding/user_roles→user(CASCADE)；
 # standard_node→baseline_version(CASCADE)）
 DELETE_STEPS: tuple[str, ...] = (
+    "biz_evidence_media",
+    "biz_project_node_review",
+    "biz_evidence_upload_chunk",
+    "biz_evidence_upload_session",
+    "biz_project_node",
     "biz_project_baseline_lock",
     "biz_tenant_node_ext",
     "biz_project_member_hazard",
@@ -115,7 +130,8 @@ REPORT_NOTES: tuple[str, ...] = (
     "本脚本不是整库清空：仅删除正面识别为测试数据的对象；system_seed/business_baseline/unclassified 一律保留。",
     "未命中已知前缀不等于可删除：无统一前缀的手工测试数据保留为 unclassified，可经 --test-prefix 补充后重新评估。",
     "测试命名用户若被非测试/未判定租户引用，跳过删除并计入冲突；其在测试租户内的成员行仍随租户链删除。",
-    "测试命名基线版本若被非测试/未判定租户的 biz_project_baseline_lock 或 biz_tenant_node_ext 引用，"
+    "测试命名基线版本若被非测试/未判定租户的 biz_project_baseline_lock、biz_tenant_node_ext "
+    "或 biz_project_node（baseline_version_id/standard_node_id）引用，"
     "跳过该版本及其标准节点并计入冲突（防止误删未判定租户依赖基线）。",
     "仅经成员链归属但无前缀命中的用户保留为未判定，不随测试企业删除。",
     "plat_owner_transfer_audit 与 plat_identity_audit 为 append-only 审计且无 FK 约束，测试租户审计行有意保留。",
@@ -187,6 +203,11 @@ def build_reset_plan(
     user_id_set = set(user_ids)
     delete_ids: dict[str, tuple[int, ...]] = {}
     for table in (
+        "biz_evidence_media",
+        "biz_project_node_review",
+        "biz_evidence_upload_chunk",
+        "biz_evidence_upload_session",
+        "biz_project_node",
         "biz_project_baseline_lock",
         "biz_tenant_node_ext",
         "biz_project_member_hazard",
@@ -216,6 +237,24 @@ def build_reset_plan(
         row.get("base_version_id")
         for row in dataset.get("biz_tenant_node_ext", [])
         if row.get("tenant_id") not in tenant_set and row.get("base_version_id") is not None
+    } | {
+        row.get("baseline_version_id")
+        for row in dataset.get("biz_project_node", [])
+        if row.get("tenant_id") not in tenant_set and row.get("baseline_version_id") is not None
+    }
+    # standard_node→baseline_version(CASCADE)：未判定租户项目节点若直接引用标准节点，
+    # 其所属测试基线版本同样必须保留，避免删除标准节点/版本时被 RESTRICT 拦截。
+    version_by_standard_node = {
+        row.get("id"): row.get("version_id")
+        for row in dataset.get("plat_standard_node", [])
+        if row.get("id") is not None
+    }
+    non_test_referenced_versions |= {
+        version_by_standard_node.get(row.get("standard_node_id"))
+        for row in dataset.get("biz_project_node", [])
+        if row.get("tenant_id") not in tenant_set
+        and row.get("standard_node_id") is not None
+        and version_by_standard_node.get(row.get("standard_node_id")) is not None
     }
     deletable_version_ids: list[int] = []
     conflict_version_count = 0

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import TYPE_CHECKING, Any
 
 from app.core.exceptions import CustomException
@@ -111,14 +112,14 @@ class S3StorageAdapter(BaseStorageAdapter):
         sha256: str,
         content_type: str,
     ) -> tuple[str, str]:
-        """上传受保护证据；同键同哈希复用，以恢复“上传成功、后续步骤失败”。"""
+        """上传证据并取得真实 VersionId；同键同哈希复用，以恢复“上传成功、后续步骤失败”。
+
+        普通上传服务不执行 Legal Hold ON（由独立锁服务 T-0028 接管），也不要求锁权限。
+        """
         bucket = self._require_bucket()
         versioning = self.client.get_bucket_versioning(Bucket=bucket)
         if versioning.get("Status") != "Enabled":
             raise CustomException(msg="证据 Bucket 必须启用 Versioning")
-        lock_config = self.client.get_object_lock_configuration(Bucket=bucket)
-        if lock_config.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled") != "Enabled":
-            raise CustomException(msg="证据 Bucket 必须启用 ObjectLock")
 
         existing: dict[str, Any] | None = None
         try:
@@ -152,12 +153,6 @@ class S3StorageAdapter(BaseStorageAdapter):
         version_id = head.get("VersionId")
         if not version_id:
             raise CustomException(msg="证据上传响应缺少 VersionId")
-        self.client.put_object_legal_hold(
-            Bucket=bucket,
-            Key=remote_key,
-            VersionId=version_id,
-            LegalHold={"Status": "ON"},
-        )
         return remote_key, str(version_id)
 
     async def upload_evidence(
@@ -328,6 +323,47 @@ class S3StorageAdapter(BaseStorageAdapter):
         except Exception:
             logger.exception('S3 生成预签名 URL 失败')
             raise
+
+    def _sync_get_evidence_url(self, remote_key: str, version_id: str, expire: int) -> str:
+        """证据受控预览：按内部物理键 + VersionId 生成短时只读预签名 URL。"""
+        try:
+            return self.client.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": self._require_bucket(), "Key": remote_key, "VersionId": version_id},
+                ExpiresIn=expire,
+            )
+        except Exception:
+            logger.exception('S3 生成证据预览预签名 URL 失败')
+            raise
+
+    async def get_evidence_url(self, remote_key: str, version_id: str, expire: int) -> str:
+        return await asyncio.to_thread(self._sync_get_evidence_url, remote_key, version_id, expire)
+
+    def _sync_hash_evidence_object(self, remote_key: str, version_id: str) -> str:
+        """流式读取指定版本对象并计算 SHA256，禁止整文件载入内存。"""
+        body: Any = None
+        try:
+            response = self.client.get_object(
+                Bucket=self._require_bucket(), Key=remote_key, VersionId=version_id
+            )
+            body = response["Body"]
+            digest = hashlib.sha256()
+            while True:
+                chunk = body.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+            return digest.hexdigest()
+        except Exception:
+            logger.exception('S3 流式读取证据计算哈希失败')
+            raise
+        finally:
+            close = getattr(body, "close", None)
+            if callable(close):
+                close()
+
+    async def hash_evidence_object(self, remote_key: str, version_id: str) -> str:
+        return await asyncio.to_thread(self._sync_hash_evidence_object, remote_key, version_id)
 
     def _sync_close(self) -> None:
         """关闭 boto3 客户端连接。"""

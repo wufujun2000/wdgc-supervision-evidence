@@ -3,7 +3,10 @@
 设计约定：
 - HTTP 语义只由 ``RET.code → HTTP status``（``core/exceptions.py`` 的映射表）决定；
 - 业务代码只传 ``code``；意外异常不在业务代码里包装，交给全局处理器映射为 5xx；
-- 除 ``core/exceptions.py``（映射表与逃生口）外，``app/`` 下不得再出现 ``status_code=`` 传参。
+- 除 ``core/exceptions.py``（映射表与逃生口）外，``app/`` 下不得再出现显式 ``status_code=`` 传参；
+  仅允许两类例外：① FastAPI 路由装饰器的框架参数（如 ``@Router.post(..., status_code=201)``，
+  与业务错误码映射无关）；② 路由内为附加 ``no-store`` 而本地捕获 ``CustomException`` 后构造
+  ``ErrorResponse`` 时沿用 ``exc.status_code``（仍由 ``RET`` 映射派生，不是业务侧另造 HTTP 语义）。
 
 本文件既锁语义（400/401/403/404/500），也加静态护栏防回潮。
 """
@@ -24,16 +27,19 @@ from app.core.logger import logger
 _APP_DIR = pathlib.Path(__file__).resolve().parent.parent / "app"
 _EXCEPTIONS_FILE = _APP_DIR / "core" / "exceptions.py"
 _STATUS_KWARG = "status_code="
-# 唯一允许的例外：FastAPI 路由装饰器的框架参数（如 @Router.post(..., status_code=201)），
+# 允许的例外①：FastAPI 路由装饰器的框架参数（如 @Router.post(..., status_code=201)），
 # 与「业务错误码 → HTTP 语义」无关；去掉它会改变创建类接口的 HTTP 语义（201→200），故白名单放行。
 _ROUTE_DECORATOR_LINE = re.compile(r"^\s*@\w+\.(get|post|put|patch|delete|head|options)\(")
+# 允许的例外②：路由内为附加 no-store 而本地捕获 CustomException 返回 ErrorResponse 时，沿用异常从映射表派生的状态码；
+# 仅放行该精确取值，硬编码状态码或 CustomException(status_code=...) 仍会被拦截。
+_EXC_DERIVED_STATUS_KWARG = re.compile(r"\bstatus_code=exc\.status_code\b")
 
 
 # ── 1) 静态护栏：业务代码不得显式传 status_code ───────────────────────────────
 
 
 def test_no_explicit_status_code_in_business_code() -> None:
-    """app/ 下（除 core/exceptions.py）不得出现 status_code= 传参。"""
+    """app/ 下（除 core/exceptions.py）不得出现显式 status_code= 传参（仅放行路由装饰器与异常派生状态码）。"""
     violations: list[str] = []
     allowed: list[str] = []
     for path in sorted(_APP_DIR.rglob("*.py")):
@@ -45,6 +51,9 @@ def test_no_explicit_status_code_in_business_code() -> None:
             record = f"{path.relative_to(_APP_DIR.parent)}:{lineno}: {line.strip()[:120]}"
             if _ROUTE_DECORATOR_LINE.match(line):
                 allowed.append(record)  # FastAPI 路由装饰器参数（框架语义，非业务错误码）
+                continue
+            if _EXC_DERIVED_STATUS_KWARG.search(line):
+                allowed.append(record)  # ErrorResponse 沿用 CustomException 映射派生的状态码
                 continue
             violations.append(record)
     assert violations == [], f"业务代码出现显式 status_code 传参（应改为 code=... 或 CustomException.internal）：{violations}"
