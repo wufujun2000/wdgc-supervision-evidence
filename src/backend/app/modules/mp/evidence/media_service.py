@@ -44,6 +44,7 @@ from app.modules.tenant.member.model import BizTenantMemberModel
 from app.modules.tenant.project.model import BizProjectMemberHazardModel, BizProjectMemberModel, BizProjectModel
 from app.modules.tenant.project.schema import ProjectStatus
 from app.modules.tenant.project_node.model import BizProjectNodeModel
+from app.modules.tenant.project_node.schema import ProjectNodeStatus
 from evidence_contract import (
     NON_LIST_CATEGORY_CODE,
     T00_NODE_CODE,
@@ -288,6 +289,27 @@ class EvidenceMediaService:
         )
 
     @staticmethod
+    def _enforce_node_media_gate(actor_role: str, node: BizProjectNodeModel, user_id: int) -> None:
+        if node.node_status not in (
+            ProjectNodeStatus.PENDING.value,
+            ProjectNodeStatus.PENDING_RECTIFY.value,
+        ):
+            raise CustomException(
+                msg="项目节点已闭环，禁止追加或固化现场证据",
+                code=RET.CONFLICT.code,
+            )
+        if (
+            node.node_status == ProjectNodeStatus.PENDING_RECTIFY.value
+            and actor_role == "SA"
+            and node.submitted_by_user_id != user_id
+        ):
+            raise CustomException(
+                msg="仅原留证人、对应危大类别专业监理工程师或本项目总监可提交待整改复查节点媒体证据",
+                code=RET.FORBIDDEN.code,
+                error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+            )
+
+    @staticmethod
     def _enforce_node_role(actor_role: str, hazards: frozenset[str], node: BizProjectNodeModel) -> None:
         if not node.min_duty_role:
             raise CustomException(
@@ -461,6 +483,7 @@ class EvidenceMediaService:
             )
             if node is None:
                 raise self._error("项目节点不存在或不属于当前项目", RET.NOT_FOUND)
+            self._enforce_node_media_gate(appointment.role_code, node, user_id)
             self._enforce_node_role(appointment.role_code, hazards, node)
             category_code = node.category_code
             stage_code = node.stage_code
@@ -719,11 +742,20 @@ class EvidenceMediaService:
             )
             if node is None:
                 raise self._error("关联项目节点不存在或已作废", RET.CONFLICT)
+            self._enforce_node_media_gate(appointment.role_code, node, user_id)
             self._enforce_node_role(appointment.role_code, hazards, node)
+        if media.created_id != user_id:
+            raise self._error("仅媒体草稿创建人可执行提交固化", RET.FORBIDDEN)
         if project.status != ProjectStatus.IN_SUPERVISION:
             raise self._project_write_error(project)
         if media.status == "sealed":
             return EvidenceMediaOutSchema.model_validate(media)
+        if media.integrity_status == "tampered":
+            raise self._error(
+                "检测到该证据文件完整性校验异常（哈希不一致），系统已阻断提交固化并记录安全审计，请联系技术支持核查原始存储。",
+                RET.CONFLICT,
+                error_code=error_codes.EVIDENCE_INTEGRITY_MISMATCH,
+            )
         if media.status != "draft":
             raise self._error("当前证据状态不可执行固化", RET.CONFLICT)
         if not media.object_key or not media.version_id:
@@ -793,9 +825,10 @@ class EvidenceMediaService:
         if result.rowcount != 1:
             await self.db.rollback()
             raise self._error("证据状态已被并发变更，请刷新后重试", RET.CONFLICT)
-        await self.db.commit()
         await self.db.refresh(media)
-        return EvidenceMediaOutSchema.model_validate(media)
+        out = EvidenceMediaOutSchema.model_validate(media)
+        await self.db.commit()
+        return out
 
     async def delete_draft(self, media_id: int) -> EvidenceMediaDraftDeleteOutSchema:
         tenant_id, member_id, user_id = self._require_identity(write=True)

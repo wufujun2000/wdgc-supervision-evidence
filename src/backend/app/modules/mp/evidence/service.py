@@ -296,27 +296,60 @@ class EvidenceUploadService:
     async def _cleanup_expired(self, tenant_id: int) -> None:
         # 范围扫描只读候选；逐行条件更新避免范围 FOR UPDATE 与会话状态迁移形成反向锁顺序。
         now = self._now()
+        lease_cutoff = now - REMOTE_UPLOAD_LEASE
         sessions = list(
             await self.db.scalars(
                 select(BizEvidenceUploadSessionModel).where(
                     BizEvidenceUploadSessionModel.tenant_id == tenant_id,
-                    BizEvidenceUploadSessionModel.status.in_(["uploading", "failed"]),
-                    BizEvidenceUploadSessionModel.expires_at <= now,
+                    or_(
+                        and_(
+                            BizEvidenceUploadSessionModel.status.in_(["uploading", "failed"]),
+                            BizEvidenceUploadSessionModel.expires_at <= now,
+                        ),
+                        and_(
+                            BizEvidenceUploadSessionModel.status == "remote_uploading",
+                            BizEvidenceUploadSessionModel.expires_at <= now,
+                            or_(
+                                BizEvidenceUploadSessionModel.remote_started_at.is_(None),
+                                BizEvidenceUploadSessionModel.remote_started_at <= lease_cutoff,
+                            ),
+                        ),
+                    ),
                     BizEvidenceUploadSessionModel.is_deleted.is_(False),
                 )
             )
         )
         for item in sessions:
-            result = await self.db.execute(
-                update(BizEvidenceUploadSessionModel)
-                .where(
+            if item.status == "remote_uploading":
+                token_condition = (
+                    BizEvidenceUploadSessionModel.finalization_token.is_(None)
+                    if item.finalization_token is None
+                    else BizEvidenceUploadSessionModel.finalization_token == item.finalization_token
+                )
+                statement = update(BizEvidenceUploadSessionModel).where(
+                    BizEvidenceUploadSessionModel.id == item.id,
+                    BizEvidenceUploadSessionModel.lock_version == item.lock_version,
+                    BizEvidenceUploadSessionModel.status == "remote_uploading",
+                    token_condition,
+                    BizEvidenceUploadSessionModel.expires_at <= now,
+                    or_(
+                        BizEvidenceUploadSessionModel.remote_started_at.is_(None),
+                        BizEvidenceUploadSessionModel.remote_started_at <= lease_cutoff,
+                    ),
+                )
+            else:
+                statement = update(BizEvidenceUploadSessionModel).where(
                     BizEvidenceUploadSessionModel.id == item.id,
                     BizEvidenceUploadSessionModel.lock_version == item.lock_version,
                     BizEvidenceUploadSessionModel.status.in_(["uploading", "failed"]),
                     BizEvidenceUploadSessionModel.expires_at <= now,
                 )
-                .values(status="expired", error_message="上传会话已过期", lock_version=item.lock_version + 1)
-                .execution_options(synchronize_session=False)
+            result = await self.db.execute(
+                statement.values(
+                    status="expired",
+                    error_message="上传会话已过期",
+                    lock_version=item.lock_version + 1,
+                ).execution_options(synchronize_session=False)
             )
             if result.rowcount == 1:
                 await asyncio.to_thread(self._unlink, item.temp_path)
@@ -367,7 +400,10 @@ class EvidenceUploadService:
         try:
             self.db.add(session)
             await self.db.flush()
-            return await self._out(session)
+            result = await self._out(session)
+            # 响应前提交，确保会话对紧随其后的分片请求可见；失败时删除预建临时文件。
+            await self.db.commit()
+            return result
         except Exception:
             await asyncio.to_thread(self._unlink, temp_path)
             raise

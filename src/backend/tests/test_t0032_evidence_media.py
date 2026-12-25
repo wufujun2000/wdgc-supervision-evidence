@@ -249,7 +249,7 @@ async def env(test_client: TestClient, tmp_path: Path, monkeypatch: pytest.Monke
         await db.flush()
 
         users: dict[str, tuple[UserModel, BizTenantMemberModel]] = {}
-        for name in ("sz", "sp", "sa", "owner", "admpm", "admex", "admassign", "outsider"):
+        for name in ("sz", "sp", "sp2", "sa", "sa2", "owner", "admpm", "admex", "admassign", "outsider"):
             users[name] = await _member(db, tenant_id=ent.id, name=name, suffix=suffix)
         users["other"] = await _member(db, tenant_id=ent_b.id, name="other", suffix=suffix)
 
@@ -259,7 +259,7 @@ async def env(test_client: TestClient, tmp_path: Path, monkeypatch: pytest.Monke
             return users[name][1].id
 
         appointments: dict[str, BizProjectMemberModel] = {}
-        for name, role_code in (("sz", "SZ"), ("sp", "SP"), ("sa", "SA")):
+        for name, role_code in (("sz", "SZ"), ("sp", "SP"), ("sp2", "SP"), ("sa", "SA"), ("sa2", "SA")):
             appointment = BizProjectMemberModel(
                 tenant_id=ent.id,
                 project_id=project.id,
@@ -270,12 +270,19 @@ async def env(test_client: TestClient, tmp_path: Path, monkeypatch: pytest.Monke
             db.add(appointment)
             await db.flush()
             appointments[name] = appointment
-        db.add(
-            BizProjectMemberHazardModel(
-                tenant_id=ent.id,
-                project_member_id=appointments["sp"].id,
-                hazard_code="01",
-            )
+        db.add_all(
+            [
+                BizProjectMemberHazardModel(
+                    tenant_id=ent.id,
+                    project_member_id=appointments["sp"].id,
+                    hazard_code="01",
+                ),
+                BizProjectMemberHazardModel(
+                    tenant_id=ent.id,
+                    project_member_id=appointments["sp2"].id,
+                    hazard_code="01",
+                ),
+            ]
         )
 
         owner = BizTenantOwnerModel(tenant_id=ent.id, member_id=member_id("owner"), version=1)
@@ -1157,7 +1164,12 @@ async def test_seal_rechecks_duty_gate_and_project_status(env: SimpleNamespace) 
 
     _set_ctx(env, env.u_sz)
     async with async_db_session() as db:
-        assert (await EvidenceMediaService(_auth(env.u_sz), db).seal_media(cat2.id)).status == "sealed"
+        with pytest.raises(CustomException) as sz_not_creator:
+            await EvidenceMediaService(_auth(env.u_sz), db).seal_media(cat2.id)
+        assert sz_not_creator.value.code == RET.FORBIDDEN.code
+    _set_ctx(env, env.u_sa)
+    async with async_db_session() as db:
+        assert (await EvidenceMediaService(_auth(env.u_sa), db).seal_media(cat2.id)).status == "sealed"
 
     pending = await _create_draft(env, env.u_sa, node_id=env.node_sa_id, shot_at=SHOT_AT)
     async with async_db_session() as db, db.begin():
@@ -1722,3 +1734,293 @@ async def test_evidence_source_requires_enabled_default_s3(env: SimpleNamespace)
         await db.flush()
         with pytest.raises(CustomException, match="S3"):
             await service.get_active_source_for_evidence()
+
+
+# ── 8. T-0032 返修回归：seal 归属、节点状态/整改范围、no-store 日志分级 ──────────
+
+
+async def _update_node(env: SimpleNamespace, node_id: int, **values) -> None:
+    _set_ctx(env, env.u_owner)
+    async with async_db_session() as db, db.begin():
+        node = await db.get(BizProjectNodeModel, node_id)
+        assert node is not None
+        for key, value in values.items():
+            setattr(node, key, value)
+
+
+def _seal_http(env: SimpleNamespace, test_client: TestClient, user_id: int, media_id: int):
+    with _http(env, user_id, "mp"):
+        return test_client.post(f"/mp/evidence/media/{media_id}/seal")
+
+
+def _assert_no_media_payload(response, media) -> None:
+    body = response.json()
+    assert body["data"] is None and body["success"] is False
+    text = response.text
+    for leaked in (media.storage_path, media.sha256, media.media_guid, media.core_risk_brief):
+        assert leaked and leaked not in text
+    assert "object_key" not in text and "version_id" not in text and '"gps"' not in text
+
+
+async def test_seal_non_creator_forbidden_without_metadata_or_state_change(
+    env: SimpleNamespace, test_client: TestClient
+) -> None:
+    # SP2（及 SZ）对 SP1 的 00 非清单 draft/sealed 越权固化，均 403 且无元数据回显、不改状态
+    sp1_nonlist = await _create_draft(
+        env,
+        env.u_sp,
+        node_id=None,
+        scene=NonListScene.GENERAL_INSPECTION,
+        stage_code="01",
+        shot_at=SHOT_AT,
+    )
+    for intruder in (env.u_sp2, env.u_sz):
+        response = _seal_http(env, test_client, intruder, sp1_nonlist.id)
+        assert response.status_code == 403, response.text
+        _assert_no_media_payload(response, sp1_nonlist)
+        row = await _medial_row(env, sp1_nonlist.id)
+        assert row.status == "draft" and row.attested_at is None
+
+    owner_seal = _seal_http(env, test_client, env.u_sp, sp1_nonlist.id)
+    assert owner_seal.status_code == 200, owner_seal.text
+    sealed_row = await _medial_row(env, sp1_nonlist.id)
+    attested_at = sealed_row.attested_at
+    assert sealed_row.status == "sealed" and attested_at is not None
+
+    for intruder in (env.u_sp2, env.u_sz):
+        response = _seal_http(env, test_client, intruder, sp1_nonlist.id)
+        assert response.status_code == 403, response.text
+        _assert_no_media_payload(response, sp1_nonlist)
+        row = await _medial_row(env, sp1_nonlist.id)
+        assert row.status == "sealed" and row.attested_at == attested_at
+
+    again = _seal_http(env, test_client, env.u_sp, sp1_nonlist.id)
+    assert again.status_code == 200, again.text
+    assert (await _medial_row(env, sp1_nonlist.id)).attested_at == attested_at
+
+    # SA2 对 SA1 清单证据 draft/sealed 越权固化
+    sa1_manifest = await _create_draft(env, env.u_sa, node_id=env.node_sa_id, shot_at=SHOT_AT)
+    response = _seal_http(env, test_client, env.u_sa2, sa1_manifest.id)
+    assert response.status_code == 403, response.text
+    _assert_no_media_payload(response, sa1_manifest)
+    row = await _medial_row(env, sa1_manifest.id)
+    assert row.status == "draft" and row.attested_at is None
+
+    assert _seal_http(env, test_client, env.u_sa, sa1_manifest.id).status_code == 200
+    manifest_attested = (await _medial_row(env, sa1_manifest.id)).attested_at
+    response = _seal_http(env, test_client, env.u_sa2, sa1_manifest.id)
+    assert response.status_code == 403, response.text
+    _assert_no_media_payload(response, sa1_manifest)
+    row = await _medial_row(env, sa1_manifest.id)
+    assert row.status == "sealed" and row.attested_at == manifest_attested
+
+    # SA2 对 SA1 的 00 跨类别应急演练 draft/sealed 越权固化
+    sa1_drill = await _create_draft(
+        env,
+        env.u_sa,
+        node_id=None,
+        scene=NonListScene.CROSS_CATEGORY_DRILL,
+        stage_code="02",
+        shot_at=SHOT_AT,
+    )
+    response = _seal_http(env, test_client, env.u_sa2, sa1_drill.id)
+    assert response.status_code == 403, response.text
+    _assert_no_media_payload(response, sa1_drill)
+    row = await _medial_row(env, sa1_drill.id)
+    assert row.status == "draft" and row.attested_at is None
+
+    assert _seal_http(env, test_client, env.u_sa, sa1_drill.id).status_code == 200
+    drill_attested = (await _medial_row(env, sa1_drill.id)).attested_at
+    response = _seal_http(env, test_client, env.u_sa2, sa1_drill.id)
+    assert response.status_code == 403, response.text
+    _assert_no_media_payload(response, sa1_drill)
+    row = await _medial_row(env, sa1_drill.id)
+    assert row.status == "sealed" and row.attested_at == drill_attested
+
+
+async def test_seal_tampered_draft_returns_ex15_without_state_change(
+    env: SimpleNamespace, test_client: TestClient
+) -> None:
+    draft = await _create_draft(env, env.u_sa, node_id=env.node_sa_id, shot_at=SHOT_AT)
+    async with async_db_session() as db, db.begin():
+        row = await db.get(BizEvidenceMediaModel, draft.id)
+        assert row is not None
+        row.integrity_status = "tampered"
+
+    response = _seal_http(env, test_client, env.u_sa, draft.id)
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["error_code"] == error_codes.EVIDENCE_INTEGRITY_MISMATCH == "EX-15"
+    assert body["data"] is None
+    stored = await _medial_row(env, draft.id)
+    assert stored.status == "draft" and stored.attested_at is None and stored.integrity_status == "tampered"
+
+
+@pytest.mark.parametrize("closed_status", ["closed_normal", "closed_rectified"])
+async def test_node_media_rejects_closed_node_on_draft_and_seal(
+    env: SimpleNamespace, closed_status: str
+) -> None:
+    draft = await _create_draft(env, env.u_sa, node_id=env.node_sa_id, shot_at=SHOT_AT)
+    await _update_node(
+        env,
+        env.node_sa_id,
+        node_status=closed_status,
+        submitted_by_user_id=env.u_sa,
+        submitted_role="SA",
+    )
+
+    session = await _make_upload_session(env, user_id=env.u_sa, payload=_jpeg())
+    with pytest.raises(CustomException) as create_blocked:
+        await _create_draft(
+            env, env.u_sa, session=session, node_id=env.node_sa_id, shot_at=SHOT_AT
+        )
+    assert create_blocked.value.code == RET.CONFLICT.code
+    _set_ctx(env, env.u_owner)
+    async with async_db_session() as db:
+        rows = list(
+            await db.scalars(
+                select(BizEvidenceMediaModel).where(BizEvidenceMediaModel.upload_session_id == session.id)
+            )
+        )
+    assert rows == []
+
+    _set_ctx(env, env.u_sa)
+    async with async_db_session() as db:
+        with pytest.raises(CustomException) as seal_blocked:
+            await EvidenceMediaService(_auth(env.u_sa), db).seal_media(draft.id)
+    assert seal_blocked.value.code == RET.CONFLICT.code
+    stored = await _medial_row(env, draft.id)
+    assert stored.status == "draft" and stored.attested_at is None
+
+
+async def test_pending_rectify_sa_scope_on_draft_and_seal(env: SimpleNamespace) -> None:
+    sa2_draft = await _create_draft(env, env.u_sa2, node_id=env.node_sa_id, shot_at=SHOT_AT)
+    await _update_node(
+        env,
+        env.node_sa_id,
+        node_status="pending_rectify",
+        has_defect=True,
+        submitted_by_user_id=env.u_sa,
+        submitted_role="SA",
+        submitted_at=datetime.now(UTC),
+    )
+
+    session = await _make_upload_session(env, user_id=env.u_sa2, payload=_jpeg())
+    with pytest.raises(CustomException) as sa2_create:
+        await _create_draft(
+            env, env.u_sa2, session=session, node_id=env.node_sa_id, shot_at=SHOT_AT
+        )
+    assert sa2_create.value.code == RET.FORBIDDEN.code
+    assert sa2_create.value.error_code == error_codes.NODE_DUTY_ROLE_FORBIDDEN
+
+    _set_ctx(env, env.u_sa2)
+    async with async_db_session() as db:
+        with pytest.raises(CustomException) as sa2_seal_own:
+            await EvidenceMediaService(_auth(env.u_sa2), db).seal_media(sa2_draft.id)
+    assert sa2_seal_own.value.code == RET.FORBIDDEN.code
+    assert sa2_seal_own.value.error_code == error_codes.NODE_DUTY_ROLE_FORBIDDEN
+    row = await _medial_row(env, sa2_draft.id)
+    assert row.status == "draft" and row.attested_at is None
+
+    sa1_draft = await _create_draft(env, env.u_sa, node_id=env.node_sa_id, shot_at=SHOT_AT)
+    _set_ctx(env, env.u_sa2)
+    async with async_db_session() as db:
+        with pytest.raises(CustomException) as sa2_seal_other:
+            await EvidenceMediaService(_auth(env.u_sa2), db).seal_media(sa1_draft.id)
+    assert sa2_seal_other.value.code == RET.FORBIDDEN.code
+    assert sa2_seal_other.value.error_code == error_codes.NODE_DUTY_ROLE_FORBIDDEN
+
+    for user_id in (env.u_sa, env.u_sp, env.u_sz):
+        created = await _create_draft(env, user_id, node_id=env.node_sa_id, shot_at=SHOT_AT)
+        _set_ctx(env, user_id)
+        async with async_db_session() as db:
+            sealed = await EvidenceMediaService(_auth(user_id), db).seal_media(created.id)
+        assert sealed.status == "sealed" and sealed.attested_at is not None
+
+
+async def test_no_store_helper_api_log_levels_and_error_fields(
+    env: SimpleNamespace, test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.common.response import SuccessResponse
+    from app.modules.mp.evidence.response import no_store_error, no_store_json
+    from app.modules.tenant.evidence.service import TenantEvidenceService
+
+    records: list[tuple[str, str]] = []
+
+    def _capture(message) -> None:
+        text = message.record["message"]
+        if "[证据媒体异常]" in text:
+            records.append((message.record["level"].name, text))
+
+    sink_id = logger.add(_capture, level="DEBUG")
+    try:
+        # 4xx：路由本地捕获 -> warning + no-store，错误响应字段保持完整
+        with _http(env, env.u_owner, "pc"):
+            response = test_client.get("/tenant/evidence/media/999999999/preview")
+        assert response.status_code == 404, response.text
+        assert response.headers.get("Cache-Control") == "no-store"
+        body = response.json()
+        assert set(body) == {"code", "msg", "data", "status_code", "success", "error_code"}
+        assert body["status_code"] == 404 and body["success"] is False and body["data"] is None
+        assert body["error_code"] is None
+        warning_logs = [entry for entry in records if "media_id=999999999 " in entry[1]]
+        assert len(warning_logs) == 1 and warning_logs[0][0] == "WARNING"
+        assert "object_key" not in response.text and "https://" not in response.text
+        records.clear()
+
+        # >=500：mp 路由本地捕获 -> error + no-store，保留原错误响应字段
+        async def _preview_upstream_error(self, media_id: int):
+            raise CustomException(
+                msg="预览上游服务不可用",
+                code=RET.BAD_GATEWAY.code,
+                error_code="UPSTREAM_UNAVAILABLE",
+            )
+
+        monkeypatch.setattr(EvidenceMediaService, "preview_media", _preview_upstream_error)
+        with _http(env, env.u_sa, "mp"):
+            response = test_client.get("/mp/evidence/media/999999999/preview")
+        assert response.status_code == 502, response.text
+        assert response.headers.get("Cache-Control") == "no-store"
+        body = response.json()
+        assert set(body) == {"code", "msg", "data", "status_code", "success", "error_code"}
+        assert body["code"] == RET.BAD_GATEWAY.code and body["status_code"] == 502
+        assert body["msg"] == "预览上游服务不可用" and body["error_code"] == "UPSTREAM_UNAVAILABLE"
+        assert body["success"] is False and body["data"] is None
+        error_logs = [entry for entry in records if "media_id=999999999 " in entry[1]]
+        assert len(error_logs) == 1 and error_logs[0][0] == "ERROR"
+        assert "object_key" not in response.text and "https://" not in response.text
+        records.clear()
+
+        # >=500：tenant 路由同样走共用实现 -> error + no-store
+        async def _hash_upstream_error(self, media_id: int):
+            raise CustomException(msg="哈希核验上游服务不可用", code=RET.SERVICE_UNAVAILABLE.code)
+
+        monkeypatch.setattr(TenantEvidenceService, "verify_media_hash", _hash_upstream_error)
+        with _http(env, env.u_owner, "pc"):
+            response = test_client.post("/tenant/evidence/media/999999999/hash-verify")
+        assert response.status_code == 503, response.text
+        assert response.headers.get("Cache-Control") == "no-store"
+        assert response.json()["status_code"] == 503
+        tenant_error_logs = [entry for entry in records if "media_id=999999999 " in entry[1]]
+        assert len(tenant_error_logs) == 1 and tenant_error_logs[0][0] == "ERROR"
+        records.clear()
+
+        # 共用 helper 边界行为：4xx warning、5xx error、成功/失败均 no-store
+        warn_resp = no_store_error(
+            CustomException(msg="业务冲突", code=RET.CONFLICT.code, error_code="BUG"), media_id=77
+        )
+        assert warn_resp.status_code == 409 and warn_resp.headers["Cache-Control"] == "no-store"
+        err_resp = no_store_error(
+            CustomException(msg="服务内部错误", code=RET.INTERNAL_SERVER_ERROR.code), media_id=78
+        )
+        assert err_resp.status_code == 500 and err_resp.headers["Cache-Control"] == "no-store"
+        ok_resp = no_store_json(SuccessResponse(data={"ok": True}, msg="ok"))
+        assert ok_resp.status_code == 200 and ok_resp.headers["Cache-Control"] == "no-store"
+        levels_by_id = {
+            ("77" if "media_id=77 " in entry[1] else "78"): entry[0]
+            for entry in records
+            if "media_id=77 " in entry[1] or "media_id=78 " in entry[1]
+        }
+        assert levels_by_id == {"77": "WARNING", "78": "ERROR"}
+    finally:
+        logger.remove(sink_id)

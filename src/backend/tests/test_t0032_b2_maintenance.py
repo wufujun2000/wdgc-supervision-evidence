@@ -11,10 +11,12 @@ import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from sqlalchemy.dialects import mysql, postgresql, sqlite
 from test_tenant_platform_api import _login, _mk_user, _provision
 
 from app.common import error_codes
@@ -26,6 +28,7 @@ from app.modules.platform.member.model import PlatIdentityAuditModel
 from app.modules.platform.node_library.schema import BaselineVersionCreateSchema, StandardNodeRowSchema
 from app.modules.platform.node_library.service import BaselineService
 from app.modules.system.role.service import RoleService
+from app.modules.tenant.member.service import TenantMemberService
 
 pytest_plugins = ["test_tenant_platform_api", "test_tenant_isolation"]
 
@@ -248,6 +251,87 @@ class TestTenantAuditPagination:
             "/tenant/audit-logs", params={"end_time": past}, headers=hdr_admin
         ).json()["data"]
         assert past_end["total"] == 0 and past_end["items"] == []
+
+
+class TestAuditProjectConditionDialects:
+    @staticmethod
+    def _service(dialect_name: str) -> TenantMemberService:
+        bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect_name))
+        db = SimpleNamespace(get_bind=lambda: bind)
+        return TenantMemberService(AuthSchema(), db)  # type: ignore[arg-type]
+
+    def test_mysql_where_compiles_json_valid_guard(self) -> None:
+        condition = self._service("mysql")._audit_project_condition(42)
+        stmt = sa.select(PlatIdentityAuditModel.__table__.c.id).where(condition)
+        compiled = " ".join(
+            str(stmt.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True})).split()
+        )
+        where = compiled.split(" WHERE ", 1)[1]
+        assert (
+            "json_valid(plat_identity_audit.detail) = 1 AND "
+            "json_unquote(json_extract(plat_identity_audit.detail, '$.project_id')) = '42'"
+        ) in where
+
+    def test_sqlite_and_postgres_branches_unchanged(self) -> None:
+        sqlite_condition = self._service("sqlite")._audit_project_condition(7)
+        sqlite_sql = " ".join(
+            str(sqlite_condition.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True})).split()
+        )
+        assert sqlite_sql == "json_extract(plat_identity_audit.detail, '$.project_id') = 7"
+        assert "json_valid" not in sqlite_sql
+
+        pg_condition = self._service("postgresql")._audit_project_condition(7)
+        pg_sql = " ".join(
+            str(pg_condition.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})).split()
+        )
+        assert pg_sql == (
+            "json_extract_path_text(CAST(plat_identity_audit.detail AS JSONB), 'project_id') = '7'"
+        )
+        assert "json_valid" not in pg_sql
+
+    def test_mysql_audit_queries_put_json_valid_in_where(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        statements: list[object] = []
+
+        class _AuditResult:
+            @staticmethod
+            def all() -> list[object]:
+                return []
+
+        class _AuditDb:
+            @staticmethod
+            def get_bind():
+                return SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
+
+            async def scalar(self, statement):
+                statements.append(statement)
+                return 0
+
+            async def scalars(self, statement):
+                statements.append(statement)
+                return _AuditResult()
+
+        async def _allow(_db, _permission: str) -> None:
+            return None
+
+        monkeypatch.setattr("app.modules.tenant.member.service.require_permission", _allow)
+        service = TenantMemberService(AuthSchema(), _AuditDb())  # type: ignore[arg-type]
+        TenantRequestContext.set(TenantRequestContext(tenant_id=9))
+        try:
+            page = asyncio.run(service.list_tenant_audit(project_id=42))
+        finally:
+            TenantRequestContext.clear()
+
+        assert page.total == 0 and page.items == [] and page.has_next is False
+        assert len(statements) == 2
+        for statement in statements:
+            compiled = " ".join(
+                str(statement.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True})).split()
+            )
+            where = compiled.split(" WHERE ", 1)[1]
+            assert (
+                "json_valid(plat_identity_audit.detail) = 1 AND "
+                "json_unquote(json_extract(plat_identity_audit.detail, '$.project_id')) = '42'"
+            ) in where
 
 
 class TestProjectDescriptionAndDirectorMobile:

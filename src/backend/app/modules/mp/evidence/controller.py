@@ -28,9 +28,8 @@ async def init_evidence_upload(
     db: Annotated[AsyncSession, Depends(db_getter)],
     data: EvidenceUploadInitSchema,
 ) -> JSONResponse:
+    # 服务内已完成提交并在失败时清理临时文件，避免响应前会话不可见或临时文件遗留。
     result = await EvidenceUploadService(auth, db).create(data)
-    # 真实 HTTP 客户端可在依赖事务结束前立即发送第一片；响应前提交，确保会话对后续请求可见。
-    await db.commit()
     return SuccessResponse(data=result, msg="创建证据上传会话成功")
 
 

@@ -7,7 +7,7 @@
 from datetime import datetime
 
 from redis.asyncio.client import Redis
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -464,7 +464,10 @@ class TenantMemberService:
         detail = PlatIdentityAuditModel.detail
         dialect = self.db.get_bind().dialect.name
         if dialect == "mysql":
-            return func.json_unquote(func.json_extract(detail, "$.project_id")) == str(project_id)
+            return and_(
+                func.json_valid(detail) == 1,
+                func.json_unquote(func.json_extract(detail, "$.project_id")) == str(project_id),
+            )
         if dialect == "postgresql":
             from sqlalchemy import cast
             from sqlalchemy.dialects.postgresql import JSONB

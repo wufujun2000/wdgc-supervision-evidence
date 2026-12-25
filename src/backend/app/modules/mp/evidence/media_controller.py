@@ -10,14 +10,14 @@ from fastapi import APIRouter, Depends, Path
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.response import ErrorResponse, ResponseSchema, SuccessResponse
+from app.common.response import ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
 from app.core.dependencies import db_getter, get_current_user, require_mp_channel
 from app.core.exceptions import CustomException
-from app.core.logger import logger
 from app.core.router_class import OperationLogRoute
 
 from .media_service import EvidenceMediaService
+from .response import no_store_error, no_store_json
 from .schema import (
     EvidenceHashVerifyOutSchema,
     EvidenceMediaDraftCreateSchema,
@@ -31,30 +31,6 @@ EvidenceMediaRouter = APIRouter(
     route_class=OperationLogRoute,
     tags=["小程序-证据媒体"],
 )
-
-
-def _no_store_json(response: JSONResponse) -> JSONResponse:
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
-def _no_store_error(exc: CustomException, *, media_id: int) -> JSONResponse:
-    """路由内捕获 CustomException 时补记告警日志（与全局处理器同级别）并保持 no-store。"""
-    logger.warning(
-        "[证据媒体异常] media_id={} | code={} | status={} | error_code={} | msg={}",
-        media_id,
-        exc.code,
-        exc.status_code,
-        exc.error_code,
-        exc.msg,
-    )
-    response = ErrorResponse(
-        msg=exc.msg,
-        code=exc.code,
-        status_code=exc.status_code,
-        error_code=exc.error_code,
-    )
-    return _no_store_json(response)
 
 
 @EvidenceMediaRouter.post("/drafts", summary="创建媒体证据草稿", response_model=ResponseSchema[EvidenceMediaOutSchema])
@@ -136,8 +112,8 @@ async def preview_evidence_media_controller(
     try:
         result = await EvidenceMediaService(auth, db).preview_media(media_id)
     except CustomException as exc:
-        return _no_store_error(exc, media_id=media_id)
-    return _no_store_json(SuccessResponse(data=result, msg="获取媒体预览地址成功"))
+        return no_store_error(exc, media_id=media_id)
+    return no_store_json(SuccessResponse(data=result, msg="获取媒体预览地址成功"))
 
 
 @EvidenceMediaRouter.post(
@@ -153,5 +129,5 @@ async def verify_evidence_media_hash_controller(
     try:
         result = await EvidenceMediaService(auth, db).verify_media_hash(media_id)
     except CustomException as exc:
-        return _no_store_error(exc, media_id=media_id)
-    return _no_store_json(SuccessResponse(data=result, msg="媒体证据哈希核验通过"))
+        return no_store_error(exc, media_id=media_id)
+    return no_store_json(SuccessResponse(data=result, msg="媒体证据哈希核验通过"))
