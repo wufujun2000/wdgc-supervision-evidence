@@ -1,34 +1,34 @@
 # 第三方专家评审会话交接指针（CURRENT）
 
 > **维护归属**：仅限**第三方专家评审团队 Agent** 覆写更新（技术侧严禁修改）｜**定位**：非权威导读指针（唯一真值认协同仓 `baseline/`、`STATUS.md` 与工程仓 `docs/01-review-reports/`）。  
-> **最后更新**：2026-12-22（完成 `T-0030` 迁移漂移收敛分支 `origin/fix/t0030-migration-drift@db4d9c0` 独立复核并按 **`Approve with Minor Comments`** 有条件放行，转球 `技术团队` 补 2 行 SQLite 跳过守卫后合入 `main`、免二审）
+> **最后更新**：2026-12-25（完成 `T-0032` B3-A 证据媒体核心分支 `origin/feature/T-0032-b3a-evidence-core@26af94d` 独立复核并按 **`Request Changes`** 退回 `技术团队` 一并清零 2 P0 / 1 P1 / 1 组 3 项 P2）
 
 ---
 
 ## 1. 当前双仓水位与评审水线
 
-- **工程仓 `main`**：`bac2e8a` ＋ 本次 `T-0030` 专家独立复核报告提交（`E-review-t0030-migration-drift-2026-12-22.md`）
-  - **`T-0030` 独立复核有条件放行（`Approve with Minor Comments`，0 Blocker / 1 P1 / 2 P2）**：核验 `origin/fix/t0030-migration-drift@db4d9c0`（对比 `origin/main@bac2e8a`，3 提交 / 4 新增文件 `+464` 行，零修改既有代码），独立 AST 确认 18 份迁移单头 `f8a9b0c1d2e3`（无 `ac457d125bd7` 混入）、43 列（`session` 29 + `chunk` 14）与 `model.py`/`base_model.py` 及验证报告 §2 零差异、`upgrade`/`downgrade` 严格互逆、§5.2 `compare_metadata=0` 硬前置闭环。按负责人 2026-12-22 拍板：`E-P1-01`（补 2 行 SQLite 跳过守卫）不挂 `T-0015`，由 `技术团队` 合入 `main` 前补齐、跑通门禁/测试后直接合入，**免专家二次复核**；`E-P2-01` 回链 `T-0015 #33`；`E-P2-02` 仅作运维顺序提示留痕（先跑 §5.2 再启动 dev）。已转球 `技术团队`（`进行中`）。
-  - **`T-0010` 已复核放行关单（`bac2e8a`，`Approve with Minor Comments`，0 Blocker / 1 P1 / 3 P2）**：Zero-Drop 项已挂载 `T-0015 #14/#32/#36/#37`，实测参数已反哺 `T-0022`，`T-0029` 已并入 `T-0015 #14` 并关闭。
-- **协同仓 `main`**：本会话未拉取/未修改协同仓（本地 `e999746` 已完成 `T-0027` 专家复核放行；远端已见 `a71f8cd` 为技术侧 `r5-20261221-tech.md` 闭环同步，待另行核查）。
+- **工程仓 `main`**：`fec5f67`（`T-0030` 迁移漂移收敛已补守卫合入 `main`）＋ 本次 `T-0032` 专家独立复核报告提交（`E-review-t0032-b3a-evidence-core-2026-12-25.md`）
+  - **`T-0032` 独立复核退回返修（`Request Changes`，2 P0 / 1 P1 / 1 组 3 项 P2）**：核验 `origin/feature/T-0032-b3a-evidence-core@26af94d`（对比 `origin/main@fec5f67`，单提交 44 文件 `+5852 / -251`）。六项重点 4 PASS（`ADR-004` 解耦、`EX-11` 拦截、19 迁移单头 `a9b0c1d2e3f4` / 48 列零漂移、`evidence_contract`/`RULE-03` 零改动且不冒充 `T-0028` 锁闭环），2 FAIL：**`E-P0-01`**（`seal_media` 漏 `created_id == user_id` 校验导致横向越权固化并穿透 `E-03.3` 与 `SA` 隔离）、**`E-P0-02`**（`_cleanup_expired` 漏 `remote_uploading` 孤儿临时文件回收），另检出 **`E-P1-01`**（`create_draft`/`seal_media` 缺节点终态与 `pending_rectify` 跨 `SA` 拦截）及 **`E-P2-01`**（`_no_store_error` 去重分级、MySQL `json_valid` 守卫、上传 `commit()` 失败 `_unlink`）。按 2026-12-25 负责人拍板，**本轮全部一并清零，争取复验零遗留直放、不留 Zero-Drop 尾项**。已转球 `技术团队`（`进行中`）。
+  - **`T-0030` 已合入 `main`（`fec5f67`）**：补齐 SQLite 守卫后已合入（免二审）。
+- **协同仓 `origin/main`**：`503f48b`（已于 2026-12-24 阶段性特批同步移动原型批次 B4，`product/prd/` 与 `baseline/` 零改动；待 `T-0022` 整端完工后统一送审，阶段接收卡 `T-0033` 在负责人待接手）。
 
 ## 2. 下一会话必读入口（5 个）
 
 1. 双仓规则与禁读红线：[`工程仓 AGENTS.md`](../../../AGENTS.md)（第 6/7/8 条）＋ [`协同仓 AGENTS.md`](../../../../wdgc-supervision-evidence-collab/AGENTS.md)（默认禁读 `reference-materials/`、`reviews/*/_archive/`、`docs/02-prd/`、`docs/06-collaboration/`、`docs/01-review-reports/_archive/`、`docs/04-baseline-data/_archive/` 与 `docs/99-session-handoff/tech/`）
 2. **最新最高口径与主需求**：[`DEC-005`](../../../../wdgc-supervision-evidence-collab/baseline/decisions/DEC-005-一期履职留痕业务边界与口径总定调.md) ＋ [`RULE-01 v1.2`](../../../../wdgc-supervision-evidence-collab/baseline/domain-rules/01-租户身份与权限体系口径.md) ＋ [`RULE-03`](../../../../wdgc-supervision-evidence-collab/baseline/domain-rules/03-PRD第6章数据规范与存储契约（B6定稿只读副本）.md) ＋ [`00-prd-v3.0-master.md`](../../../../wdgc-supervision-evidence-collab/product/prd/00-prd-v3.0-master.md)
 3. 协同仓看板与跨团队任务台：[`STATUS.md`](../../../../wdgc-supervision-evidence-collab/STATUS.md)、飞书跨团队任务看板（`app_token: NXPmwH8t4iiMyjkgCPOclmG0njf` / `table_id: tblGw76nydMg7tTv`）、`task-board-protocol.md §4.5/§4.6`
-4. **工程仓最新复核与放行报告**：[`E-review-t0030-migration-drift-2026-12-22.md`](../../01-review-reports/E-review-t0030-migration-drift-2026-12-22.md) ＋ [`E-review-t0010-device-poc-2026-12-21.md`](../../01-review-reports/E-review-t0010-device-poc-2026-12-21.md) ＋ [`E-review-t0018-double-layer-upload-recheck-2026-12-18.md`](../../01-review-reports/E-review-t0018-double-layer-upload-recheck-2026-12-18.md) ＋ [`E-review-t0019-b2-backend-precursor-2026-12-14.md`](../../01-review-reports/E-review-t0019-b2-backend-precursor-2026-12-14.md)
-5. 移动端原型评审入口：`reviews/00-prd-v3.0-master/`（待 `T-0022` 移动端 B4~B5 送审）
+4. **工程仓最新复核报告**：[`E-review-t0032-b3a-evidence-core-2026-12-25.md`](../../01-review-reports/E-review-t0032-b3a-evidence-core-2026-12-25.md) ＋ [`E-review-t0030-migration-drift-2026-12-22.md`](../../01-review-reports/E-review-t0030-migration-drift-2026-12-22.md) ＋ [`E-review-t0010-device-poc-2026-12-21.md`](../../01-review-reports/E-review-t0010-device-poc-2026-12-21.md) ＋ [`E-review-t0018-double-layer-upload-recheck-2026-12-18.md`](../../01-review-reports/E-review-t0018-double-layer-upload-recheck-2026-12-18.md)
+5. 移动端原型评审入口：`reviews/00-prd-v3.0-master/`（待 `T-0022` B4~B5 整端送审）
 
 ## 3. 当前高优未闭环待办（4 条主线，含上线前一票否决门禁）
 
-1. **跟踪 `T-0030`（P1 迁移漂移，已放行待合入关单）与 `T-0028`（ROS 生产凭证隔离）**：`T-0030` 已转球 `技术团队` 补齐 `f8a9b0c1d2e3.py` 2 行 SQLite 跳过守卫、跑通门禁/测试后直接合入 `main`（免二审）并回链 `T-0015 #33` 转负责人关单；跟踪 `T-0028` 凭证分权、受控解锁与正式建桶报价/预算告警门禁。
-2. **复核移动端原型 `T-0022`（产品团队 `进行中`）**：`T-0022` 已收到 `T-0010` 真机实测参数反哺（推荐 30s / 60s 上限 / `medium` 展示压缩比 / 2MiB 客户端分片）；待 B4~B5 单轨送审至协同仓后开展独立复核。
-3. **跟踪 `T-0015`（B2/B3 预备总清单，已累挂至第 38 条）**：含本次 `T-0030` 回链的 #33（盘点/重置纳入证据上传两表）、`T-0010` 挂载的 #14/#32/#36/#37、企业认证小程序手机号一键登录补测（#35），以及 `T-0027` 并入的 #38（`B001` 描述低优随行修正）。
+1. **复验 `T-0032`（P0 阻塞主线，`进行中 / 技术团队`）**：待技术团队基于原分支 `feature/T-0032-b3a-evidence-core` 增量清零 `E-P0-01`/`E-P0-02`/`E-P1-01`/`E-P2-01`（含新增回归、`tech_self_check.py --base origin/main` 及 MySQL `json_valid` 实证）转回后执行快速复验，目标零遗留 **`Approve`** 放行合入 `main`。
+2. **跟踪 `T-0028`（P1 生产凭证隔离门禁）**：无锁权限上传凭证、独立锁服务、常规竣工自动转固定期（取较晚值防倒填兜底）与雨云工单核验；未闭环前严禁生产上线。
+3. **跟踪移动原型 `T-0022`（P0，`进行中 / 产品团队`）及阶段接收卡 `T-0033`（P1，`待接手 / 项目负责人`）**，以及预备总清单 **`T-0015`**（共 39 条，部分已拆至 `T-0032` 实施）。
 4. **`G-01` 正式上线前一票否决门禁（`T-0011`，防遗忘常驻）**：正式生产上线前须核验 215 条 `min_duty_role` 人工定标并由项目负责人签认发布正式基线。
 
 ## 4. 本机 / 运行环境注意事项
 
 - 评审前须先对目标仓执行 `git pull --rebase` 并查收飞书看板；工程仓提交前须跑通 `review-sop.md §5` 白名单脚本并按精确路径 `git add`，严禁 `git add .`。
-- 当前为 Linux 工作站，本地无 `src/backend/.venv`（缺 `pytest`/`alembic`/`pydantic`/`ruff`）与 `src/mp-app/node_modules`（缺 `vitest`/`vue-tsc`/`eslint`/`pnpm`），无运行中 MySQL/Redis/微信开发者工具/物理真机/ROS 凭据；评审以静态只读实证为主，外部未复跑边界须如实标注。
+- 当前为 Linux 工作站，本地无 `src/backend/.venv`（缺 `sqlalchemy`/`alembic`/`pydantic`/`pytest`/`fastapi`/`boto3`/`pymysql`/`ruff`），无运行中 MySQL/Redis/微信开发者工具/物理真机/ROS 凭据；评审以静态只读实证与独立 AST/SHA256 校验为主，外部未复跑边界须如实标注。
 - 严禁触碰 `product/`、他人回复正文、工程仓业务实现代码及禁读目录（含 `docs/99-session-handoff/tech/`）。
