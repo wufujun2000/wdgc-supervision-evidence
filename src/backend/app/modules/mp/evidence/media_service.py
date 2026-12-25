@@ -752,7 +752,7 @@ class EvidenceMediaService:
             return EvidenceMediaOutSchema.model_validate(media)
         if media.integrity_status == "tampered":
             raise self._error(
-                "检测到该证据文件完整性校验异常（哈希不一致），系统已阻断提交固化并记录安全审计，请联系技术支持核查原始存储。",
+                "检测到该证据文件完整性校验异常（哈希不一致），系统已阻断提交固化，请联系技术支持核查原始存储。",
                 RET.CONFLICT,
                 error_code=error_codes.EVIDENCE_INTEGRITY_MISMATCH,
             )
