@@ -967,3 +967,150 @@ def test_t0036_retention_floor_and_controlled_disposal(
     r_acc_ok = _try_dispose(m_acc.id, env.owner.hdr, env.owner.password)
     assert r_acc_ok.status_code == 201, r_acc_ok.text
     assert forbidden == []
+
+
+def test_t0036_remediation_guards_and_cross_tenant_isolation(
+    test_client: TestClient, auth_headers: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TR-P1-01/02 与 TR-P2-01/02/03 专项回归：预标 tampered 持续阻断、有界上传、魔数、严格单据号匹配、非在监态 rectify-info 与跨租户隔离。"""
+    from app.modules.tenant.compliance.helpers import APPROVAL_MAX_BYTES
+
+    fake_objects, forbidden = _setup_fake_s3_store(monkeypatch)
+    env = _bootstrap_env(test_client, auth_headers)
+
+    # 租户 B Owner（无权访问租户 A 任何资源）
+    uid_b, u_b, p_b = _mk_user(test_client, auth_headers)
+    _provision(test_client, auth_headers, admin_user_id=uid_b)
+    hdr_b = _login(test_client, u_b, p_b)
+
+    # 构造数据：A.0.30 单据（不得被查 A.0.3 误命中）、预标 tampered 证据、待整改节点
+    n_rect = _add_node(test_client, env, env.sz.hdr, "baseline", env.std_map["A-1-2"], "边界基坑")
+    sub = test_client.post(
+        f"/tenant/projects/{env.project_id}/nodes/{n_rect['id']}/submit",
+        json={"has_defect": True, "submit_note": "初始"},
+        headers=env.sa1.hdr_mp,
+    )
+    assert sub.status_code == 200
+    ver = sub.json()["data"]["lock_version"]
+
+    m_doc = _insert_media(
+        env=env, fake_objects=fake_objects, project_node_id=n_rect["id"], category_code="01", stage_code="02",
+        node_code="A-1-2", capture_mode="P", media_kind="paper", creator_uid=env.sa1.uid, emp_no=env.sa1.emp_no,
+        payload=b"doc-30", related_doc_nos="A.0.30", seq=1,
+    )
+    m_tampered = _insert_media(
+        env=env, fake_objects=fake_objects, project_node_id=n_rect["id"], category_code="01", stage_code="02",
+        node_code="A-1-2", capture_mode="P", media_kind="photo", creator_uid=env.sa1.uid, emp_no=env.sa1.emp_no,
+        payload=b"good-bytes-restored", seq=2,
+    )
+
+    # 1) TR-P2-03：仅存在 A.0.30 时查 A.0.3 必须返回 0 条（严禁回退误命中）
+    t_exact = test_client.get(
+        f"/tenant/projects/{env.project_id}/compliance/evidence/trace",
+        params={"mode": "doc", "query": "A.0.3"},
+        headers=env.sz.hdr,
+    )
+    assert t_exact.status_code == 200 and t_exact.json()["data"]["matched_count"] == 0
+    t_hit = test_client.get(
+        f"/tenant/projects/{env.project_id}/compliance/evidence/trace",
+        params={"mode": "doc", "query": "A.0.30"},
+        headers=env.sz.hdr,
+    )
+    assert t_hit.status_code == 200 and t_hit.json()["data"]["matched_count"] == 1
+    assert t_hit.json()["data"]["items"][0]["id"] == m_doc.id
+
+    # 2) TR-P1-01：数据库已标 tampered，即使远端字节恢复一致，单件下载与归档打包仍必须前置阻断
+    async def _mark_tampered() -> None:
+        async with async_db_session() as db:
+            with cleared_tenant_context():
+                row = await db.get(BizEvidenceMediaModel, m_tampered.id)
+                assert row is not None
+                row.integrity_status = "tampered"
+                await db.commit()
+
+    asyncio.run(_mark_tampered())
+
+    dl_bad = test_client.get(f"/tenant/evidence/media/{m_tampered.id}/download", headers=env.sz.hdr)
+    assert dl_bad.status_code == 409
+    assert dl_bad.json()["error_code"] == error_codes.EVIDENCE_INTEGRITY_MISMATCH
+    assert dl_bad.headers.get("cache-control") == "no-store"
+
+    r_job = test_client.post(
+        f"/tenant/projects/{env.project_id}/compliance/archive-jobs",
+        json={"category_scope": "ALL", "include_statutory_tables": False},
+        headers=env.sz.hdr,
+    )
+    assert r_job.status_code == 202
+    job_id = r_job.json()["data"]["id"]
+    j_detail = test_client.get(
+        f"/tenant/projects/{env.project_id}/compliance/archive-jobs/{job_id}", headers=env.sz.hdr
+    ).json()["data"]
+    assert j_detail["status"] == "blocked_tampered"
+    assert j_detail["tampered_count"] == 1
+    assert j_detail["tampered_details"][0]["media_id"] == m_tampered.id
+    assert "tampered" in j_detail["tampered_details"][0]["reason"]
+
+    # 3) 跨租户隔离（租户 B 访问租户 A 全部 T-0036 路由一律 404/403）
+    pid = env.project_id
+    for method, path, kwargs in (
+        ("GET", f"/tenant/projects/{pid}/compliance/evidence/search", {}),
+        ("GET", f"/tenant/projects/{pid}/compliance/evidence/trace", {"params": {"mode": "doc", "query": "A.0.30"}}),
+        ("GET", f"/tenant/projects/{pid}/compliance/statutory-ledger/preview", {}),
+        ("POST", f"/tenant/projects/{pid}/compliance/statutory-ledger/export", {"json": {}}),
+        ("GET", f"/tenant/projects/{pid}/compliance/archive-jobs", {}),
+        ("GET", f"/tenant/projects/{pid}/compliance/archive-jobs/{job_id}", {}),
+        ("GET", f"/tenant/projects/{pid}/compliance/retention", {}),
+        ("GET", f"/tenant/projects/{pid}/compliance/disposals", {}),
+        ("GET", f"/tenant/evidence/media/{m_doc.id}/download", {}),
+        ("GET", f"/tenant/projects/{pid}/node-catalog", {}),
+        ("PATCH", f"/tenant/projects/{pid}/nodes/{n_rect['id']}/rectify-info", {"json": {"submit_note": "x", "expected_lock_version": ver}}),
+    ):
+        resp = test_client.request(method, path, headers=hdr_b, **kwargs)
+        assert resp.status_code in {403, 404}, f"{method} {path} -> {resp.status_code}"
+
+    # 4) TR-P1-02 / TR-P2-02：审批单魔数伪造与超 10 MiB 拒绝（均返 422）
+    m_old = _insert_media(
+        env=env, fake_objects=fake_objects, project_node_id=None, category_code="01", stage_code="01",
+        node_code="A-1-1", capture_mode="P", media_kind="photo", creator_uid=env.sa1.uid, emp_no=env.sa1.emp_no,
+        payload=b"old-routine", seq=3,
+    )
+    # 设置项目筹备中态校验 rectify-info -> 409 PROJECT_WRITE_FORBIDDEN_IN_STATUS
+    for bad_status, extra in ((2, {}), (1, {}), (3, {"actual_completion_date": "2020-01-01"})):
+        r_st = test_client.post(f"/tenant/projects/{pid}/status", json={"status": bad_status, **extra}, headers=env.owner.hdr)
+        assert r_st.status_code == 200, r_st.text
+        r_ri = test_client.patch(
+            f"/tenant/projects/{pid}/nodes/{n_rect['id']}/rectify-info",
+            json={"submit_note": "非在监禁改", "expected_lock_version": ver},
+            headers=env.sz.hdr,
+        )
+        assert r_ri.status_code == 409 and r_ri.json()["error_code"] == error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS
+
+    # 此时项目已竣工满 6 年：验证伪造魔数和超 10 MiB 审批单均返 422
+    r_fake_magic = test_client.post(
+        f"/tenant/projects/{pid}/compliance/disposals",
+        data={
+            "media_id": str(m_old.id),
+            "approval_no": "XH-BAD-MAGIC",
+            "approver_name": "陈总工",
+            "disposal_reason": "魔数测试",
+            "operator_password": env.owner.password,
+        },
+        files={"approval_file": ("fake.pdf", b"not-a-real-pdf-header", "application/pdf")},
+        headers=env.owner.hdr,
+    )
+    assert r_fake_magic.status_code == 422
+
+    r_oversize = test_client.post(
+        f"/tenant/projects/{pid}/compliance/disposals",
+        data={
+            "media_id": str(m_old.id),
+            "approval_no": "XH-OVERSIZE",
+            "approver_name": "陈总工",
+            "disposal_reason": "超限测试",
+            "operator_password": env.owner.password,
+        },
+        files={"approval_file": ("big.pdf", _FAKE_PDF + b"0" * (APPROVAL_MAX_BYTES + 16), "application/pdf")},
+        headers=env.owner.hdr,
+    )
+    assert r_oversize.status_code == 422
+    assert forbidden == []

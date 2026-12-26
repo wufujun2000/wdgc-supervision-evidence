@@ -187,6 +187,40 @@ async def run_archive_job_background(
             try:
                 for media in media_list:
                     verified_count += 1
+                    # TR-P1-01：已标 tampered 证据持续阻断进入合规出证包（即使远端字节恢复一致亦不得放行）
+                    if media.integrity_status == "tampered":
+                        tampered_ids.add(media.id)
+                        tampered_details.append(
+                            {
+                                "media_id": media.id,
+                                "media_guid": media.media_guid,
+                                "storage_path": media.storage_path,
+                                "expected_sha256": media.sha256,
+                                "computed_sha256": None,
+                                "reason": "该证据已标记为篡改失效状态(tampered)，持续阻断进入合规出证包",
+                            }
+                        )
+                        await write_identity_audit(
+                            db,
+                            event_type="evidence_tamper_alert",
+                            source="tenant",
+                            operator_user_id=operator_user_id,
+                            tenant_id=tenant_id,
+                            member_id=operator_member_id,
+                            result="tampered",
+                            detail={
+                                "severity": "critical",
+                                "stage": "archive_package",
+                                "reason": "pre_marked_tampered",
+                                "job_id": job.id,
+                                "job_no": job.job_no,
+                                "project_id": project.id,
+                                "media_id": media.id,
+                                "media_guid": media.media_guid,
+                                "expected_sha256": media.sha256,
+                            },
+                        )
+                        continue
                     try:
                         arcname = safe_b304_zip_arcname(media.storage_path)
                     except ValueError as exc:

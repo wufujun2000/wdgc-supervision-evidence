@@ -137,16 +137,17 @@ class TestT0009TechDebtAndRelock:
         assert ok_sub.status_code == 200, ok_sub.text
         assert ok_sub.json()["data"]["lock_version"] == 1
 
-        # 过时 version=0 整改销项 → 409；version=1 → 成功升至 2
+        # 过时 version=0 整改销项 → 409（须先补齐 4 项齐件，确保触发乐观锁而非缺件拦截）；version=1 → 成功升至 2
+        from t0036_media_helpers import seed_rectify_close_media
+
+        seed_rectify_close_media(nid)
         stale_rect = test_client.post(
             f"/tenant/projects/{pid}/nodes/{nid}/rectify-close",
             json={"rectify_note": "过时销项", "expected_lock_version": 0},
             headers=hdr_sa,
         )
         assert stale_rect.status_code == 409, stale_rect.text
-        from t0036_media_helpers import seed_rectify_close_media
-
-        seed_rectify_close_media(nid)
+        assert stale_rect.json().get("error_code") != error_codes.RECTIFY_EVIDENCE_INCOMPLETE
         ok_rect = test_client.post(
             f"/tenant/projects/{pid}/nodes/{nid}/rectify-close",
             json={"rectify_note": "整改完成", "expected_lock_version": 1},

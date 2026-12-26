@@ -6,7 +6,7 @@ import os
 import re
 import stat
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
@@ -46,6 +46,7 @@ _APPROVAL_ALLOWED_EXTENSIONS: dict[str, set[str]] = {
     ".pdf": {"application/pdf"},
 }
 APPROVAL_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
+_CN_TZ = timezone(timedelta(hours=8))
 
 _RE_SCHEME = re.compile(r"方案|论证|细则")
 _RE_PERSONNEL = re.compile(r"资格|人员|核查|到岗|持证|交底")
@@ -208,7 +209,7 @@ def evaluate_media_retention(
     today: date | None = None,
 ) -> MediaRetentionEvaluation:
     """严格落实四档留存期与 DEC-005 §六 风险节点（has_defect=true）全量永久保底。"""
-    current_day = today or date.today()
+    current_day = today or datetime.now(_CN_TZ).date()
     tags: set[AttachTag] = set()
     if media.attach_tag:
         try:

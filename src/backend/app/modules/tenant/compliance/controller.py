@@ -15,7 +15,7 @@ from app.core.base_schema import AuthSchema
 from app.core.dependencies import db_getter, get_current_user, redis_getter
 from app.core.router_class import OperationLogRoute
 
-from .helpers import build_content_disposition
+from .helpers import APPROVAL_MAX_BYTES, build_content_disposition
 from .schema import (
     ArchiveJobCreateSchema,
     ArchiveJobOutSchema,
@@ -227,7 +227,7 @@ async def execute_controlled_disposal_controller(
     approval_file: Annotated[UploadFile, File(description="线下签字盖章《影像资料到期销毁审批单》扫描件")],
     signed_date: Annotated[date | None, Form(description="签字日期 YYYY-MM-DD")] = None,
 ) -> JSONResponse:
-    payload = await approval_file.read()
+    payload = await approval_file.read(APPROVAL_MAX_BYTES + 1)
     result = await TenantComplianceService(auth, db).execute_controlled_disposal(
         project_id=project_id,
         media_id=media_id,

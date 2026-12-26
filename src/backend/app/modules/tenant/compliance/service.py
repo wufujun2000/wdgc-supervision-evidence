@@ -14,6 +14,7 @@ from pathlib import Path
 from fastapi import BackgroundTasks
 from redis.asyncio import Redis
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common import error_codes
@@ -39,7 +40,7 @@ from app.modules.tenant.project.model import BizProjectMemberHazardModel, BizPro
 from app.modules.tenant.project_node.model import BizProjectNodeModel
 from evidence_contract import NON_LIST_CATEGORY_CODE, NonListScene
 
-from .archive_worker import _load_project_people_labels, run_archive_job_background
+from .archive_worker import ARCHIVE_STORAGE_ROOT, _load_project_people_labels, run_archive_job_background
 from .excel_builder import build_statutory_ledger_data, render_statutory_ledger_xlsx
 from .helpers import (
     category_display_name,
@@ -421,12 +422,10 @@ class TenantComplianceService:
             )
             for m in rows
         ]
-        # 单据号精确段匹配过滤，防止 A.0.3 误命中 A.0.30
+        # 单据号严格精确段匹配过滤，防止 A.0.3 误命中 A.0.30
         if mode == "doc":
             ql = q.lower()
-            exact_hits = [it for it in items if any(d.lower() == ql for d in it.doc_nos)]
-            if exact_hits:
-                items = exact_hits
+            items = [it for it in items if any(d.lower() == ql for d in it.doc_nos)]
 
         return ComplianceEvidenceTraceOutSchema(
             mode=mode,  # type: ignore[arg-type]
@@ -674,7 +673,9 @@ class TenantComplianceService:
                 code=RET.CONFLICT.code,
                 error_code=error_codes.EVIDENCE_INTEGRITY_MISMATCH if job.status == "blocked_tampered" else None,
             )
-        pkg = Path(job.package_path)
+        pkg = Path(job.package_path).resolve()
+        if not pkg.is_relative_to(ARCHIVE_STORAGE_ROOT.resolve()):
+            raise CustomException(msg="归档包存储路径越界，已拒绝下载", code=RET.FORBIDDEN.code)
         if not pkg.is_file():
             raise CustomException(msg="归档包文件不存在或已被清理，请重新发起打包", code=RET.NOT_FOUND.code)
 
@@ -738,6 +739,32 @@ class TenantComplianceService:
             )
         if media.status != "sealed":
             raise CustomException(msg="仅已固化证据允许合规原件下载", code=RET.CONFLICT.code)
+        # TR-P1-01：已标 tampered 证据持续阻断合规下载并记录高危安全审计
+        if media.integrity_status == "tampered":
+            await write_identity_audit(
+                self.db,
+                event_type="evidence_tamper_alert",
+                source="tenant",
+                operator_user_id=user_id,
+                tenant_id=tenant_id,
+                member_id=member_id,
+                result="tampered",
+                detail={
+                    "severity": "critical",
+                    "stage": "single_download",
+                    "reason": "pre_marked_tampered",
+                    "project_id": media.project_id,
+                    "media_id": media.id,
+                    "media_guid": media.media_guid,
+                    "expected_sha256": media.sha256,
+                },
+            )
+            await self.db.commit()
+            raise CustomException(
+                msg="检测到该证据文件已标记为篡改失效状态，系统持续阻断合规下载并记录高危安全审计。",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.EVIDENCE_INTEGRITY_MISMATCH,
+            )
 
         session = await self.db.scalar(
             select(BizEvidenceUploadSessionModel).where(
@@ -988,82 +1015,94 @@ class TenantComplianceService:
             os.chmod(att_path, 0o600)
 
         now = datetime.now(UTC)
-        # 记录原值并原子执行业务层受控逻辑脱敏/标记销毁
+        # 记录原值并原子执行业务层受控逻辑脱敏/标记销毁；任意 DB 异常立即清理已落盘附件防孤儿文件
         orig_sha256 = media.sha256
         orig_storage_path = media.storage_path
-        res = await self.db.execute(
-            update(BizEvidenceMediaModel)
-            .where(
-                BizEvidenceMediaModel.id == media.id,
-                BizEvidenceMediaModel.tenant_id == tenant_id,
-                BizEvidenceMediaModel.status == "sealed",
+        try:
+            res = await self.db.execute(
+                update(BizEvidenceMediaModel)
+                .where(
+                    BizEvidenceMediaModel.id == media.id,
+                    BizEvidenceMediaModel.tenant_id == tenant_id,
+                    BizEvidenceMediaModel.status == "sealed",
+                )
+                .values(
+                    status="disposed",
+                    site_location_desc=None,
+                    supplement_note=None,
+                    gps=None,
+                    updated_time=now,
+                    updated_id=user_id,
+                )
+                .execution_options(synchronize_session=False)
             )
-            .values(
-                status="disposed",
-                site_location_desc=None,
-                supplement_note=None,
-                gps=None,
-                updated_time=now,
+            if res.rowcount != 1:
+                raise CustomException(msg="证据状态已被并发变更，请刷新后重试", code=RET.CONFLICT.code)
+
+            record = BizEvidenceDisposalRecordModel(
+                tenant_id=tenant_id,
+                project_id=project.id,
+                media_id=media.id,
+                media_guid=media.media_guid,
+                original_sha256=orig_sha256,
+                original_storage_path=orig_storage_path,
+                retention_class=ev.retention_class,
+                actual_completion_date=ev.actual_completion_date,
+                retention_expires_at=ev.retain_until_date,
+                approval_no=clean_approval_no,
+                approver_name=clean_approver,
+                signed_date=signed_date,
+                disposal_reason=clean_reason,
+                attachment_filename=safe_att_name,
+                attachment_content_type=norm_content_type,
+                attachment_size=len(attachment_bytes),
+                attachment_sha256=att_sha256,
+                attachment_storage_path=str(att_path),
+                operator_user_id=user_id,
+                operator_emp_no=operator_emp_no,
+                operator_name=operator_name,
+                disposed_at=now,
+                cloud_lock_handoff_status="pending_t0028",
+                created_id=user_id,
                 updated_id=user_id,
             )
-            .execution_options(synchronize_session=False)
-        )
-        if res.rowcount != 1:
+            self.db.add(record)
+            await self.db.flush()
+            await write_identity_audit(
+                self.db,
+                event_type="evidence_controlled_disposal",
+                source="tenant",
+                operator_user_id=user_id,
+                tenant_id=tenant_id,
+                member_id=member_id,
+                result="success",
+                reason=clean_reason,
+                detail={
+                    "project_id": project.id,
+                    "media_id": media.id,
+                    "media_guid": media.media_guid,
+                    "original_sha256": orig_sha256,
+                    "approval_no": clean_approval_no,
+                    "approver_name": clean_approver,
+                    "attachment_sha256": att_sha256,
+                    "cloud_lock_handoff_status": "pending_t0028",
+                },
+            )
+            out = self._to_disposal_out(record)
+            await self.db.commit()
+            return out
+        except IntegrityError as exc:
+            await self.db.rollback()
             att_path.unlink(missing_ok=True)
-            raise CustomException(msg="证据状态已被并发变更，请刷新后重试", code=RET.CONFLICT.code)
-
-        record = BizEvidenceDisposalRecordModel(
-            tenant_id=tenant_id,
-            project_id=project.id,
-            media_id=media.id,
-            media_guid=media.media_guid,
-            original_sha256=orig_sha256,
-            original_storage_path=orig_storage_path,
-            retention_class=ev.retention_class,
-            actual_completion_date=ev.actual_completion_date,
-            retention_expires_at=ev.retain_until_date,
-            approval_no=clean_approval_no,
-            approver_name=clean_approver,
-            signed_date=signed_date,
-            disposal_reason=clean_reason,
-            attachment_filename=safe_att_name,
-            attachment_content_type=norm_content_type,
-            attachment_size=len(attachment_bytes),
-            attachment_sha256=att_sha256,
-            attachment_storage_path=str(att_path),
-            operator_user_id=user_id,
-            operator_emp_no=operator_emp_no,
-            operator_name=operator_name,
-            disposed_at=now,
-            cloud_lock_handoff_status="pending_t0028",
-            created_id=user_id,
-            updated_id=user_id,
-        )
-        self.db.add(record)
-        await self.db.flush()
-        await write_identity_audit(
-            self.db,
-            event_type="evidence_controlled_disposal",
-            source="tenant",
-            operator_user_id=user_id,
-            tenant_id=tenant_id,
-            member_id=member_id,
-            result="success",
-            reason=clean_reason,
-            detail={
-                "project_id": project.id,
-                "media_id": media.id,
-                "media_guid": media.media_guid,
-                "original_sha256": orig_sha256,
-                "approval_no": clean_approval_no,
-                "approver_name": clean_approver,
-                "attachment_sha256": att_sha256,
-                "cloud_lock_handoff_status": "pending_t0028",
-            },
-        )
-        out = self._to_disposal_out(record)
-        await self.db.commit()
-        return out
+            raise CustomException(
+                msg="该证据已完成受控销毁，请勿重复操作",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.EVIDENCE_DISPOSAL_FORBIDDEN,
+            ) from exc
+        except Exception:
+            await self.db.rollback()
+            att_path.unlink(missing_ok=True)
+            raise
 
     @staticmethod
     def _to_disposal_out(record: BizEvidenceDisposalRecordModel) -> DisposalRecordOutSchema:
@@ -1130,7 +1169,9 @@ class TenantComplianceService:
         )
         if record is None:
             raise CustomException(msg="销毁审批台账记录不存在", code=RET.NOT_FOUND.code)
-        att_path = Path(record.attachment_storage_path)
+        att_path = Path(record.attachment_storage_path).resolve()
+        if not att_path.is_relative_to(DISPOSAL_APPROVAL_ROOT.resolve()):
+            raise CustomException(msg="销毁审批单附件存储路径越界，已拒绝下载", code=RET.FORBIDDEN.code)
         if not att_path.is_file():
             raise CustomException(msg="销毁审批单附件文件缺失", code=RET.NOT_FOUND.code)
         await write_identity_audit(
