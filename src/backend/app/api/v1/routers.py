@@ -34,6 +34,7 @@ from app.modules.task.storage.browse.controller import StorageBrowseRouter
 from app.modules.task.storage.node.controller import StorageNodeRouter
 from app.modules.task.storage.transfer.controller import StorageTransferRouter
 from app.modules.task.storage.workflow.controller import StorageWorkflowRouter
+from app.modules.tenant.compliance.controller import TenantComplianceRouter
 from app.modules.tenant.evidence.controller import TenantEvidenceRouter
 from app.modules.tenant.member.controller import TenantMemberRouter
 from app.modules.tenant.node_ext.controller import TenantBaselineRouter
@@ -81,6 +82,7 @@ DOMAIN_CONTROLLERS: dict[str, list[APIRouter]] = {
         TenantProjectNodeRouter,
         TenantBaselineRouter,
         TenantEvidenceRouter,
+        TenantComplianceRouter,
     ],
     "/platform": [EnterpriseRouter, PlatformUserAdminRouter, NodeLibraryRouter],
 }

@@ -18,6 +18,7 @@ from .schema import (
     ProjectBaselineLockSummaryOutSchema,
     ProjectBaselineRelockOutSchema,
     ProjectBaselineRelockSchema,
+    ProjectSelectableNodeCatalogOutSchema,
     TenantNodeExtApiCreateSchema,
     TenantNodeExtDutyRoleUpdateSchema,
     TenantNodeExtOutSchema,
@@ -83,6 +84,34 @@ async def relock_project_baseline_controller(
 ) -> JSONResponse:
     result = await TenantProjectBaselineService(auth, db).relock_project(project_id, data)
     return SuccessResponse(data=result, msg="切换项目锁定基线版本成功")
+
+
+@TenantBaselineRouter.get(
+    "/projects/{project_id}/node-catalog",
+    summary="查询项目可选加节点目录（锁定标准节点 ∪ 本企已启用扩展节点）",
+    response_model=ResponseSchema[ProjectSelectableNodeCatalogOutSchema],
+)
+async def list_project_selectable_node_catalog_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    project_id: Annotated[int, Path(description="项目ID", ge=1)],
+    category_code: Annotated[str | None, Query(description="危大类别编码过滤(01~11)")] = None,
+    stage_code: Annotated[str | None, Query(description="施工阶段编码过滤(01/02/03)")] = None,
+    capture_mode: Annotated[str | None, Query(description="采集形态过滤(V/P)")] = None,
+    node_source: Annotated[str | None, Query(description="来源过滤(baseline/ext)")] = None,
+    keyword: Annotated[str | None, Query(description="节点编号或工序名称关键词")] = None,
+    only_selectable: Annotated[bool, Query(description="仅返回当前角色可选加节点")] = False,
+) -> JSONResponse:
+    result = await TenantProjectBaselineService(auth, db).list_selectable_node_catalog(
+        project_id,
+        category_code=category_code,
+        stage_code=stage_code,
+        capture_mode=capture_mode,
+        node_source=node_source,
+        keyword=keyword,
+        only_selectable=only_selectable,
+    )
+    return SuccessResponse(data=result, msg="查询项目可选加节点目录成功")
 
 
 @TenantBaselineRouter.get(

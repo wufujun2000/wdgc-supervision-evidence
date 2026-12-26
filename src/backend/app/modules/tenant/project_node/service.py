@@ -37,6 +37,7 @@ from .schema import (
     ProjectNodeCreateSchema,
     ProjectNodeOutSchema,
     ProjectNodeRectifyCloseSchema,
+    ProjectNodeRectifyInfoUpdateSchema,
     ProjectNodeReviewCreateSchema,
     ProjectNodeReviewOutSchema,
     ProjectNodeStatus,
@@ -436,6 +437,124 @@ class TenantProjectNodeService:
         await self.db.commit()
         return out
 
+    async def _require_rectify_close_evidence_complete(
+        self, tenant_id: int, project_id: int, node_id: int
+    ) -> None:
+        """DEC-005 §六 必做：销项前服务端校验 4 项已固化媒体齐件（剔除 draft/软删/tampered）。"""
+        rows = (
+            await self.db.execute(
+                select(BizEvidenceMediaModel.media_kind, BizEvidenceMediaModel.rectify_flag).where(
+                    BizEvidenceMediaModel.tenant_id == tenant_id,
+                    BizEvidenceMediaModel.project_id == project_id,
+                    BizEvidenceMediaModel.project_node_id == node_id,
+                    BizEvidenceMediaModel.status == "sealed",
+                    BizEvidenceMediaModel.is_deleted.is_(False),
+                    BizEvidenceMediaModel.integrity_status != "tampered",
+                )
+            )
+        ).all()
+        pairs = {(str(kind), str(flag) if flag is not None else "") for kind, flag in rows}
+        missing: list[str] = []
+        if not ({("photo", "QZ"), ("video", "QZ")} & pairs):
+            missing.append("隐患现场实拍(_QZ照片/视频)")
+        if ("paper", "QZ") not in pairs:
+            missing.append("下发通知单/暂停令翻拍(paper+QZ)")
+        if not ({("photo", "HW"), ("video", "HW")} & pairs):
+            missing.append("整改完成对照(_HW照片/视频)")
+        if ("paper", "HW") not in pairs:
+            missing.append("整改回复单/复工令翻拍(paper+HW)")
+        if missing:
+            raise CustomException(
+                msg=f"隐患销项材料未齐备，缺少已固化证据：{'、'.join(missing)}",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.RECTIFY_EVIDENCE_INCOMPLETE,
+            )
+
+    async def update_rectify_info(
+        self, project_id: int, node_id: int, data: ProjectNodeRectifyInfoUpdateSchema
+    ) -> ProjectNodeOutSchema:
+        """pending_rectify 态受控更新 submit_note 与 rectify_deadline（严禁触碰 rectify_note）。"""
+        tenant_id = self._require_tenant_id()
+        project = await self._require_project(project_id)
+        if project.status != ProjectStatus.IN_SUPERVISION:
+            msg = (
+                "当前项目处于筹备中，仅可预先配置节点，请将项目切换至在监后再更新整改信息"
+                if project.status == ProjectStatus.PREPARING
+                else "仅在监状态(0)项目允许更新待整改信息"
+            )
+            raise CustomException(
+                msg=msg,
+                code=RET.CONFLICT.code,
+                error_code=error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS,
+            )
+        node = await self._require_node(project_id, node_id)
+        if node.node_status != ProjectNodeStatus.PENDING_RECTIFY.value:
+            raise CustomException(msg="仅待整改复查状态节点允许更新隐患说明或整改期限", code=RET.CONFLICT.code)
+
+        actor_role, actor_hazards = await self._get_actor_appointment(project_id)
+        self._enforce_duty_gate(
+            actor_role=actor_role,
+            actor_hazards=actor_hazards,
+            min_duty_role=node.min_duty_role,
+            category_code=node.category_code,
+        )
+        if actor_role == "SA" and node.submitted_by_user_id != self.auth.user.id:
+            raise CustomException(
+                msg="仅原留证人、对应危大类别专业监理工程师或本项目总监可更新隐患说明或整改期限",
+                code=RET.FORBIDDEN.code,
+                error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
+            )
+
+        now = datetime.now(UTC)
+        values: dict = {
+            "lock_version": data.expected_lock_version + 1,
+            "updated_time": now,
+            "updated_id": self.auth.user.id,
+        }
+        updated_fields: list[str] = []
+        if "submit_note" in data.model_fields_set:
+            values["submit_note"] = data.submit_note
+            updated_fields.append("submit_note")
+        if "rectify_deadline" in data.model_fields_set:
+            values["rectify_deadline"] = data.rectify_deadline
+            updated_fields.append("rectify_deadline")
+
+        res = await self.db.execute(
+            update(BizProjectNodeModel)
+            .where(
+                BizProjectNodeModel.id == node.id,
+                BizProjectNodeModel.tenant_id == tenant_id,
+                BizProjectNodeModel.project_id == project_id,
+                BizProjectNodeModel.is_deleted.is_(False),
+                BizProjectNodeModel.node_status == ProjectNodeStatus.PENDING_RECTIFY.value,
+                BizProjectNodeModel.lock_version == data.expected_lock_version,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if res.rowcount != 1:
+            raise CustomException(msg="节点状态已被并发请求变更，请刷新后重试", code=RET.CONFLICT.code)
+        self.db.expire(node)
+        node = await self._require_node(project_id, node_id)
+
+        await write_identity_audit(
+            self.db,
+            event_type="project_node_rectify_info_update",
+            source="tenant",
+            operator_user_id=self.auth.user.id,
+            tenant_id=tenant_id,
+            detail={
+                "project_id": project_id,
+                "project_node_id": node.id,
+                "node_code": node.node_code,
+                "updated_fields": updated_fields,
+                "actor_role": actor_role,
+            },
+        )
+        out = ProjectNodeOutSchema.model_validate(node)
+        await self.db.commit()
+        return out
+
     async def rectify_close_project_node(
         self, project_id: int, node_id: int, data: ProjectNodeRectifyCloseSchema
     ) -> ProjectNodeOutSchema:
@@ -471,6 +590,9 @@ class TenantProjectNodeService:
                 code=RET.FORBIDDEN.code,
                 error_code=error_codes.NODE_DUTY_ROLE_FORBIDDEN,
             )
+
+        # T-0036 DoD #5 / DEC-005 §六：销项前服务端强制校验 4 项已固化媒体齐备
+        await self._require_rectify_close_evidence_complete(tenant_id, project_id, node.id)
 
         expected_version = (
             data.expected_lock_version if data.expected_lock_version is not None else node.lock_version

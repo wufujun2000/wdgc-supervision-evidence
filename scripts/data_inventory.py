@@ -85,7 +85,8 @@ REPORT_NOTES: tuple[str, ...] = (
     "system_seed 按版本化种子文件(sql/*.json)自然键多重集匹配；sys_menu/sys_dept 嵌套 children 已递归展开计数。",
     "Alembic 迁移 d4e5f6a7b8c9/f6a7b8c9d0e1/f2a3b4c5d6e7 的 sys_menu 数据与种子 JSON 双轨同源，期望数以 JSON 为准，不重复计数。",
     "Alembic 迁移 e5f6a7b8c9d0 的存量映射(初始 Owner/Admin)无法与运行时行逐行区分，按 tenant_id 链路同口径分类。",
-    "已覆盖身份闭环(a7b8c9d0e1f2)、B1 节点库(b7c8d9e0f1a2/d0e1f2a3b4c5)及 T-0032 节点/批注/上传会话/分片/媒体五表；"
+    "已覆盖身份闭环(a7b8c9d0e1f2)、B1 节点库(b7c8d9e0f1a2/d0e1f2a3b4c5)、T-0032 节点/批注/上传会话/分片/媒体五表"
+    "及 T-0036 合规归档任务/到期销毁台账两表；"
     "plat_owner_transfer_audit/plat_identity_audit 为 append-only 审计表不纳入清理统计。",
     "当前 schema 仍无 data_origin 等来源标识，非种子且未命中测试前缀的行无法程序化归因，"
     "全部计入 unclassified；business_baseline 恒为 0 是口径结果而非数据结论。",
@@ -169,6 +170,10 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
               ("id", "tenant_id", "session_id"), chain="tenant_id"),
     TableSpec("biz_evidence_media", "business",
               ("id", "tenant_id", "project_id", "project_node_id", "upload_session_id"), chain="tenant_id"),
+    TableSpec("biz_evidence_archive_job", "business",
+              ("id", "tenant_id", "project_id"), chain="tenant_id"),
+    TableSpec("biz_evidence_disposal_record", "business",
+              ("id", "tenant_id", "project_id", "media_id"), chain="tenant_id"),
 )
 
 SPECS_BY_TABLE: dict[str, TableSpec] = {spec.table: spec for spec in TABLE_SPECS}
@@ -184,6 +189,7 @@ _TENANT_CHAIN_TABLES = (
     "biz_project_baseline_lock", "biz_project_member", "biz_project_member_hazard",
     "biz_tenant_node_ext", "biz_tenant_owner", "biz_tenant_admin", "biz_tenant_admin_permission",
     "biz_evidence_upload_session", "biz_evidence_upload_chunk", "biz_evidence_media",
+    "biz_evidence_archive_job", "biz_evidence_disposal_record",
 )
 
 

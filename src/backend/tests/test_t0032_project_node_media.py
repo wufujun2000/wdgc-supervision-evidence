@@ -324,6 +324,9 @@ class TestProjectNodeWorkbench:
             ).status_code
             == 200
         )
+        from t0036_media_helpers import seed_rectify_close_media
+
+        seed_rectify_close_media(n_closed_rect_sa)
         assert (
             test_client.post(
                 f"/tenant/projects/{env.project_id}/nodes/{n_closed_rect_sa}/rectify-close",
@@ -470,6 +473,9 @@ class TestProjectNodeMpChannel:
         assert r_rect_pc.json().get("error_code") == error_codes.CAPTURE_CHANNEL_FORBIDDEN
         assert _list_nodes(test_client, env, sz.hdr_pc)[n_rect]["node_status"] == "pending_rectify"
 
+        from t0036_media_helpers import seed_rectify_close_media
+
+        seed_rectify_close_media(n_rect)
         r_rect_mp = test_client.post(
             f"/tenant/projects/{env.project_id}/nodes/{n_rect}/rectify-close",
             json={"rectify_note": "整改复查通过"},

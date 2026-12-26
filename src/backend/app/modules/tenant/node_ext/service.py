@@ -22,7 +22,7 @@ from app.core.exceptions import CustomException
 from app.core.tenant_context import TenantRequestContext, cleared_tenant_context
 from app.core.tenant_permission import has_any_permission, require_permission, require_project_role
 from app.modules.platform.member.service import write_identity_audit
-from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel
+from app.modules.platform.node_library.model import PlatNodeBaselineVersionModel, PlatStandardNodeModel
 from app.modules.platform.node_library.schema import BaselineVersionOutSchema, StandardNodeOutSchema
 from app.modules.platform.node_library.service import BaselineService
 from app.modules.tenant.node_ext.model import BizProjectBaselineLockModel, BizTenantNodeExtModel
@@ -35,13 +35,15 @@ from app.modules.tenant.node_ext.schema import (
     ProjectBaselineLockSummaryOutSchema,
     ProjectBaselineRelockOutSchema,
     ProjectBaselineRelockSchema,
+    ProjectSelectableNodeCatalogOutSchema,
+    ProjectSelectableNodeItemSchema,
     TenantNodeExtApiCreateSchema,
     TenantNodeExtCreateSchema,
     TenantNodeExtOutSchema,
 )
-from app.modules.tenant.project.model import BizProjectMemberModel, BizProjectModel
+from app.modules.tenant.project.model import BizProjectMemberHazardModel, BizProjectMemberModel, BizProjectModel
 from app.modules.tenant.project_node.model import BizProjectNodeModel
-from evidence_contract import CATEGORY_BY_VOLUME
+from evidence_contract import CATEGORY_BY_VOLUME, can_role_satisfy_duty
 
 
 class TenantNodeExtService:
@@ -582,6 +584,151 @@ class TenantProjectBaselineService:
         )
         await self.db.commit()
         return out
+
+    async def list_selectable_node_catalog(
+        self,
+        project_id: int,
+        *,
+        category_code: str | None = None,
+        stage_code: str | None = None,
+        capture_mode: str | None = None,
+        node_source: str | None = None,
+        keyword: str | None = None,
+        only_selectable: bool = False,
+    ) -> ProjectSelectableNodeCatalogOutSchema:
+        """项目级选加目录只读接口（T-0036 DoD #7）：复用 assemble_project_nodes 并按角色裁剪。"""
+        tenant_id = self._require_tenant_id()
+        await self._require_project(tenant_id, project_id)
+        appointment = await require_project_role(self.db, project_id)
+        actor_role = appointment.role_code
+        bound_hazards: set[str] = set()
+        if actor_role == "SP":
+            bound_hazards = set(
+                (
+                    await self.db.execute(
+                        select(BizProjectMemberHazardModel.hazard_code).where(
+                            BizProjectMemberHazardModel.tenant_id == tenant_id,
+                            BizProjectMemberHazardModel.project_member_id == appointment.id,
+                            BizProjectMemberHazardModel.is_deleted.is_(False),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        with cleared_tenant_context():
+            assembled = await ProjectBaselineLockService(self.db).assemble_project_nodes(tenant_id, project_id)
+            std_ids = [n.id for n in assembled.standard_nodes]
+            std_meta_map: dict[int, tuple[str | None, str | None]] = {}
+            if std_ids:
+                meta_rows = (
+                    await self.db.execute(
+                        select(
+                            PlatStandardNodeModel.id,
+                            PlatStandardNodeModel.risk_desc,
+                            PlatStandardNodeModel.sub_table_group,
+                        ).where(PlatStandardNodeModel.id.in_(std_ids))
+                    )
+                ).all()
+                std_meta_map = {int(r[0]): (r[1], r[2]) for r in meta_rows}
+
+        ext_ids = [e.id for e in assembled.extension_nodes]
+        ext_risk_map: dict[int, str | None] = {}
+        if ext_ids:
+            ext_rows = (
+                await self.db.execute(
+                    select(BizTenantNodeExtModel.id, BizTenantNodeExtModel.risk_desc).where(
+                        BizTenantNodeExtModel.tenant_id == tenant_id,
+                        BizTenantNodeExtModel.id.in_(ext_ids),
+                    )
+                )
+            ).all()
+            ext_risk_map = {int(r[0]): r[1] for r in ext_rows}
+
+        def _visible_and_selectable(cat: str, min_duty: str | None) -> tuple[bool, bool]:
+            if actor_role == "SZ":
+                return True, bool(min_duty)
+            if actor_role == "SP":
+                if cat not in bound_hazards:
+                    return False, False
+                return True, bool(min_duty and can_role_satisfy_duty("SP", min_duty))
+            if actor_role == "SA":
+                if min_duty != "SA":
+                    return False, False
+                return True, True
+            return False, False
+
+        kw = keyword.strip().lower() if keyword and keyword.strip() else None
+        items: list[ProjectSelectableNodeItemSchema] = []
+
+        for std in assembled.standard_nodes:
+            vis, sel = _visible_and_selectable(std.category_code, std.min_duty_role)
+            if not vis:
+                continue
+            risk_desc, sub_table_group = std_meta_map.get(std.id, (None, None))
+            items.append(
+                ProjectSelectableNodeItemSchema(
+                    node_source="baseline",
+                    standard_node_id=std.id,
+                    tenant_node_ext_id=None,
+                    node_code=std.node_code,
+                    category_code=std.category_code,
+                    stage_code=std.stage_code,
+                    capture_mode=std.capture_mode,
+                    min_duty_role=std.min_duty_role,
+                    process_name=std.process_name,
+                    risk_desc=risk_desc,
+                    sub_table_group=sub_table_group,
+                    selectable=sel,
+                )
+            )
+
+        for ext in assembled.extension_nodes:
+            vis, sel = _visible_and_selectable(ext.category_code, ext.min_duty_role)
+            if not vis:
+                continue
+            items.append(
+                ProjectSelectableNodeItemSchema(
+                    node_source="ext",
+                    standard_node_id=None,
+                    tenant_node_ext_id=ext.id,
+                    node_code=ext.node_code,
+                    category_code=ext.category_code,
+                    stage_code=ext.stage_code,
+                    capture_mode=ext.capture_mode,
+                    min_duty_role=ext.min_duty_role,
+                    process_name=ext.process_name,
+                    risk_desc=ext_risk_map.get(ext.id),
+                    sub_table_group=None,
+                    selectable=sel,
+                )
+            )
+
+        filtered: list[ProjectSelectableNodeItemSchema] = []
+        for item in items:
+            if category_code and item.category_code != category_code:
+                continue
+            if stage_code and item.stage_code != stage_code:
+                continue
+            if capture_mode and item.capture_mode != capture_mode:
+                continue
+            if node_source and item.node_source != node_source:
+                continue
+            if only_selectable and not item.selectable:
+                continue
+            if kw and kw not in item.node_code.lower() and kw not in item.process_name.lower():
+                continue
+            filtered.append(item)
+
+        filtered.sort(key=lambda x: (x.category_code, 0 if x.node_source == "baseline" else 1, x.node_code))
+        return ProjectSelectableNodeCatalogOutSchema(
+            project_id=project_id,
+            baseline_version_id=assembled.baseline_version_id,
+            baseline_version_code=assembled.baseline_version_code,
+            actor_role=actor_role,
+            items=filtered,
+        )
 
 
 class TenantNodeExtApiService:

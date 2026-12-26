@@ -144,6 +144,9 @@ class TestT0009TechDebtAndRelock:
             headers=hdr_sa,
         )
         assert stale_rect.status_code == 409, stale_rect.text
+        from t0036_media_helpers import seed_rectify_close_media
+
+        seed_rectify_close_media(nid)
         ok_rect = test_client.post(
             f"/tenant/projects/{pid}/nodes/{nid}/rectify-close",
             json={"rectify_note": "整改完成", "expected_lock_version": 1},

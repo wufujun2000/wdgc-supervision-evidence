@@ -411,6 +411,9 @@ class TestStage2Dec005D02:
             headers=hdr_sp,
         )
         assert s2.status_code == 200 and s2.json()["data"]["node_status"] == "pending_rectify"
+        from t0036_media_helpers import seed_rectify_close_media
+
+        seed_rectify_close_media(nid_sp)
         s2_close = test_client.post(
             f"/tenant/projects/{pid}/nodes/{nid_sp}/rectify-close",
             json={"rectify_note": "注浆堵漏完成并复查合格"},

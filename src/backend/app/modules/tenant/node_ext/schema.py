@@ -1,6 +1,7 @@
 """租户扩展节点与项目基线锁定 schema（ADR-002 D-1/D-6）。"""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -168,3 +169,30 @@ class ProjectBaselineDiffOutSchema(BaseModel):
     changed_nodes: list[BaselineNodeDiffItemSchema] = Field(default_factory=list)
     existing_node_count: int = 0
     affected_existing_node_codes: list[str] = Field(default_factory=list)
+
+
+class ProjectSelectableNodeItemSchema(BaseModel):
+    """项目级节点选加目录条目（T-0036 DoD #7，standard_node_id 与 tenant_node_ext_id 严格互斥）。"""
+
+    node_source: Literal["baseline", "ext"]
+    standard_node_id: int | None = None
+    tenant_node_ext_id: int | None = None
+    node_code: str
+    category_code: str
+    stage_code: str
+    capture_mode: str
+    min_duty_role: str | None = None
+    process_name: str
+    risk_desc: str | None = None
+    sub_table_group: str | None = None
+    selectable: bool
+
+
+class ProjectSelectableNodeCatalogOutSchema(BaseModel):
+    """项目级「锁定标准节点 ∪ 本企已启用扩展节点」选加目录响应。"""
+
+    project_id: int
+    baseline_version_id: int
+    baseline_version_code: str
+    actor_role: str
+    items: list[ProjectSelectableNodeItemSchema] = Field(default_factory=list)

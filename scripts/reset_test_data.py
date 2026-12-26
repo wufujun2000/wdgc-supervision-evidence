@@ -29,28 +29,30 @@
 - 复用 scripts/data_inventory.py 的分类事实与常量；模块导入与 ``--help``
   不加载环境文件、不连接数据库；错误输出经脱敏，不含密码/连接串/行级明细。
 
-删除范围（依赖安全的 子→父 顺序，20 步）
+删除范围（依赖安全的 子→父 顺序，22 步）
 =========================================
-1.  biz_evidence_media          (tenant_id ∈ 测试企业；先于 node/session/project，RESTRICT)
-2.  biz_project_node_review     (tenant_id ∈ 测试企业；先于 node/project，RESTRICT)
-3.  biz_evidence_upload_chunk   (tenant_id ∈ 测试企业；先于 session，显式删除不借 CASCADE)
-4.  biz_evidence_upload_session (tenant_id ∈ 测试企业；先于 project，RESTRICT)
-5.  biz_project_node            (tenant_id ∈ 测试企业；先于 project/node_ext/standard_node/版本，RESTRICT)
-6.  biz_project_baseline_lock   (tenant_id ∈ 测试企业)
-7.  biz_tenant_node_ext         (tenant_id ∈ 测试企业)
-8.  biz_project_member_hazard   (tenant_id ∈ 测试企业)
-9.  biz_project_member          (tenant_id ∈ 测试企业)
-10. biz_project                 (tenant_id ∈ 测试企业)
-11. biz_tenant_admin_permission (tenant_id ∈ 测试企业)
-12. biz_tenant_admin            (tenant_id ∈ 测试企业)
-13. biz_tenant_owner            (tenant_id ∈ 测试企业)
-14. biz_tenant_member           (tenant_id ∈ 测试企业)
-15. sys_user_wx_binding         (user_id ∈ 待删测试用户)
-16. sys_user_roles              (user_id ∈ 待删测试用户)
-17. sys_user                    (前缀命中且通过冲突守卫的测试用户；种子用户永不删除)
-18. plat_enterprise             (前缀命中的测试企业)
-19. plat_standard_node          (version_id ∈ 待删测试基线版本)
-20. plat_node_baseline_version  (前缀命中且通过冲突守卫的测试基线版本)
+1.  biz_evidence_disposal_record (tenant_id ∈ 测试企业；先于 media/project，RESTRICT)
+2.  biz_evidence_archive_job     (tenant_id ∈ 测试企业；先于 project，RESTRICT)
+3.  biz_evidence_media           (tenant_id ∈ 测试企业；先于 node/session/project，RESTRICT)
+4.  biz_project_node_review      (tenant_id ∈ 测试企业；先于 node/project，RESTRICT)
+5.  biz_evidence_upload_chunk    (tenant_id ∈ 测试企业；先于 session，显式删除不借 CASCADE)
+6.  biz_evidence_upload_session  (tenant_id ∈ 测试企业；先于 project，RESTRICT)
+7.  biz_project_node             (tenant_id ∈ 测试企业；先于 project/node_ext/standard_node/版本，RESTRICT)
+8.  biz_project_baseline_lock    (tenant_id ∈ 测试企业)
+9.  biz_tenant_node_ext          (tenant_id ∈ 测试企业)
+10. biz_project_member_hazard    (tenant_id ∈ 测试企业)
+11. biz_project_member           (tenant_id ∈ 测试企业)
+12. biz_project                  (tenant_id ∈ 测试企业)
+13. biz_tenant_admin_permission  (tenant_id ∈ 测试企业)
+14. biz_tenant_admin             (tenant_id ∈ 测试企业)
+15. biz_tenant_owner             (tenant_id ∈ 测试企业)
+16. biz_tenant_member            (tenant_id ∈ 测试企业)
+17. sys_user_wx_binding          (user_id ∈ 待删测试用户)
+18. sys_user_roles               (user_id ∈ 待删测试用户)
+19. sys_user                     (前缀命中且通过冲突守卫的测试用户；种子用户永不删除)
+20. plat_enterprise              (前缀命中的测试企业)
+21. plat_standard_node           (version_id ∈ 待删测试基线版本)
+22. plat_node_baseline_version   (前缀命中且通过冲突守卫的测试基线版本)
 
 有意不删除（保留并计数）：测试命名的 sys_role/sys_menu/sys_param/sys_dict/
 sys_dept/sys_version 等系统行、plat_owner_transfer_audit 与 plat_identity_audit
@@ -93,6 +95,7 @@ InventoryError = inv.InventoryError
 _load_backend = inv._load_backend  # 复用后端延迟加载（仅真实执行路径调用）
 
 # 依赖安全的 子→父 删除顺序（依据模型 FK：
+# disposal_record→media/project(RESTRICT)；archive_job→project(RESTRICT)；
 # media→project_node/upload_session/project(RESTRICT)；
 # review→project_node/project(RESTRICT)；
 # chunk→session(CASCADE，仍显式先删)；session→project(RESTRICT)/storage_node(RESTRICT)；
@@ -104,6 +107,8 @@ _load_backend = inv._load_backend  # 复用后端延迟加载（仅真实执行�
 # member→enterprise(RESTRICT)/user(CASCADE)；wx_binding/user_roles→user(CASCADE)；
 # standard_node→baseline_version(CASCADE)）
 DELETE_STEPS: tuple[str, ...] = (
+    "biz_evidence_disposal_record",
+    "biz_evidence_archive_job",
     "biz_evidence_media",
     "biz_project_node_review",
     "biz_evidence_upload_chunk",
@@ -203,6 +208,8 @@ def build_reset_plan(
     user_id_set = set(user_ids)
     delete_ids: dict[str, tuple[int, ...]] = {}
     for table in (
+        "biz_evidence_disposal_record",
+        "biz_evidence_archive_job",
         "biz_evidence_media",
         "biz_project_node_review",
         "biz_evidence_upload_chunk",

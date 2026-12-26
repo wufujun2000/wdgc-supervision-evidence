@@ -87,6 +87,14 @@ def make_dataset():
             {"id": 171, "tenant_id": 1, "session_id": 161},  # 测试→删
             {"id": 172, "tenant_id": 2, "session_id": 162},  # 未判定→留
         ],
+        "biz_evidence_disposal_record": [
+            {"id": 191, "tenant_id": 1, "project_id": 31, "media_id": 181},
+            {"id": 192, "tenant_id": 2, "project_id": 32, "media_id": 182},
+        ],
+        "biz_evidence_archive_job": [
+            {"id": 201, "tenant_id": 1, "project_id": 31},
+            {"id": 202, "tenant_id": 2, "project_id": 32},
+        ],
         "biz_evidence_media": [
             {"id": 181, "tenant_id": 1, "project_id": 31, "project_node_id": 141,
              "upload_session_id": 161, "object_key": "secret-object-key"},
@@ -303,9 +311,9 @@ def test_execute_deletes_in_dependency_order_and_commits(seed_tables):
     assert conn.txn_exit is None  # 事务正常提交
     for entry in report["deletions"]:
         assert entry["deleted"] == entry["planned"], entry["table"]
-    assert report["deletions"][0]["table"] == "biz_evidence_media"
+    assert report["deletions"][0]["table"] == "biz_evidence_disposal_record"
     assert report["deletions"][-1]["table"] == "plat_node_baseline_version"
-    assert len(ri.DELETE_STEPS) == 20
+    assert len(ri.DELETE_STEPS) == 22
 
 
 def test_rollback_on_error(seed_tables):
@@ -615,6 +623,10 @@ def _create_sqlite_fk_engine(db_path):
     from app.modules.system.role.model import RoleModel
     from app.modules.system.user.model import UserModel
     from app.modules.task.storage.node.model import StorageNodeModel
+    from app.modules.tenant.compliance.model import (
+        BizEvidenceArchiveJobModel,
+        BizEvidenceDisposalRecordModel,
+    )
     from app.modules.tenant.member.model import (
         BizTenantAdminModel,
         BizTenantAdminPermissionModel,
@@ -628,7 +640,6 @@ def _create_sqlite_fk_engine(db_path):
         BizProjectModel,
     )
     from app.modules.tenant.project_node.model import BizProjectNodeModel, BizProjectNodeReviewModel
-
     tables = [
         DeptModel.__table__,
         RoleModel.__table__,
@@ -652,6 +663,8 @@ def _create_sqlite_fk_engine(db_path):
         BizEvidenceUploadSessionModel.__table__,
         BizEvidenceUploadChunkModel.__table__,
         BizEvidenceMediaModel.__table__,
+        BizEvidenceArchiveJobModel.__table__,
+        BizEvidenceDisposalRecordModel.__table__,
     ]
     user_roles_table = MappedBase.metadata.tables["sys_user_roles"]
     engine = sa.create_engine(f"sqlite:///{db_path}")
@@ -686,6 +699,8 @@ def _create_sqlite_fk_engine(db_path):
         "UploadSession": BizEvidenceUploadSessionModel,
         "UploadChunk": BizEvidenceUploadChunkModel,
         "Media": BizEvidenceMediaModel,
+        "ArchiveJob": BizEvidenceArchiveJobModel,
+        "DisposalRecord": BizEvidenceDisposalRecordModel,
     }
     return engine, models
 
@@ -802,6 +817,23 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
                 uploader_emp_no="E2E-001", storage_path="E2E/P-1/01/A-1-1/photo", is_accident=False,
                 uuid=uuid_lib.uuid4().hex, is_deleted=False,
             ))
+            conn.execute(sa.insert(m["ArchiveJob"]).values(
+                id=201, tenant_id=1, project_id=31, job_no="EXP-E2E-001", category_scope="ALL",
+                include_statutory_tables=True, status="completed", total_objects=1, verified_objects=1,
+                tampered_count=0, uuid=uuid_lib.uuid4().hex, is_deleted=False,
+            ))
+            conn.execute(sa.insert(m["DisposalRecord"]).values(
+                id=191, tenant_id=1, project_id=31, media_id=181, media_guid=uuid_lib.uuid4().hex,
+                original_sha256="a" * 64, original_storage_path="E2E/P-1/01/A-1-1/photo",
+                retention_class="routine_p", actual_completion_date=datetime.now(UTC).date(),
+                retention_expires_at=datetime.now(UTC).date(), approval_no="XH-E2E-001",
+                approver_name="测试技术负责人", disposal_reason="到期测试",
+                attachment_filename="a.pdf", attachment_content_type="application/pdf",
+                attachment_size=10, attachment_sha256="b" * 64, attachment_storage_path="/tmp/a.pdf",
+                operator_user_id=12, operator_emp_no="EMP-12", operator_name="ADR成员",
+                disposed_at=datetime.now(UTC), cloud_lock_handoff_status="pending_t0028",
+                uuid=uuid_lib.uuid4().hex, is_deleted=False,
+            ))
 
         with engine.begin() as conn:
             dataset, _missing = ri._fetch_dataset(conn, DB)
@@ -810,6 +842,8 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
             assert deleted["biz_project_baseline_lock"] == 1
             assert deleted["plat_enterprise"] == 1
             assert deleted["plat_node_baseline_version"] == 1
+            assert deleted["biz_evidence_disposal_record"] == 1
+            assert deleted["biz_evidence_archive_job"] == 1
             assert deleted["biz_evidence_media"] == 1
             assert deleted["biz_project_node_review"] == 1
             assert deleted["biz_evidence_upload_chunk"] == 1
@@ -824,6 +858,7 @@ def test_apply_deletes_real_sqlite_foreign_keys_on(seed_tables, tmp_path):
             assert conn.execute(sa.text("SELECT COUNT(*) FROM plat_standard_node")).scalar_one() == 1
             assert conn.execute(sa.text("SELECT COUNT(*) FROM biz_project_baseline_lock")).scalar_one() == 1
             for table in (
+                "biz_evidence_disposal_record", "biz_evidence_archive_job",
                 "biz_evidence_media", "biz_project_node_review", "biz_evidence_upload_chunk",
                 "biz_evidence_upload_session", "biz_project_node",
             ):
@@ -955,6 +990,8 @@ def test_delete_steps_cover_five_new_tables_before_restricted_parents():
     steps = list(ri.DELETE_STEPS)
     idx = {table: i for i, table in enumerate(steps)}
     new_tables = (
+        "biz_evidence_disposal_record",
+        "biz_evidence_archive_job",
         "biz_evidence_media",
         "biz_project_node_review",
         "biz_evidence_upload_chunk",
@@ -964,6 +1001,9 @@ def test_delete_steps_cover_five_new_tables_before_restricted_parents():
     for table in new_tables:
         assert table in idx
     for child, parent in (
+        ("biz_evidence_disposal_record", "biz_evidence_media"),
+        ("biz_evidence_disposal_record", "biz_project"),
+        ("biz_evidence_archive_job", "biz_project"),
         ("biz_evidence_media", "biz_project_node"),
         ("biz_evidence_media", "biz_evidence_upload_session"),
         ("biz_evidence_media", "biz_project"),
