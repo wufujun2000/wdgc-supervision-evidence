@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -43,6 +44,7 @@ from evidence_contract import NON_LIST_CATEGORY_CODE, NonListScene
 from .archive_worker import ARCHIVE_STORAGE_ROOT, _load_project_people_labels, run_archive_job_background
 from .excel_builder import build_statutory_ledger_data, render_statutory_ledger_xlsx
 from .helpers import (
+    attested_to_cn_date,
     category_display_name,
     derive_duty_tags,
     ensure_private_dir,
@@ -66,6 +68,17 @@ from .schema import (
 
 DISPOSAL_APPROVAL_ROOT = BASE_DIR / "tmp" / "disposal_approvals"
 SINGLE_DOWNLOAD_TEMP_ROOT = BASE_DIR / "tmp" / "evidence_downloads"
+
+
+def _compute_file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest().lower()
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,12 +237,30 @@ class TenantComplianceService:
             ).all()
         return {int(sid): grp for sid, grp in rows}
 
+    async def _load_project_last_attested_date(self, tenant_id: int, project_id: int) -> date | None:
+        """查询项目末次已固化/已处置证据 B302（attested_at）的东八区日期，用于防倒填留存基线兜底。"""
+        last_attested = await self.db.scalar(
+            select(BizEvidenceMediaModel.attested_at)
+            .where(
+                BizEvidenceMediaModel.tenant_id == tenant_id,
+                BizEvidenceMediaModel.project_id == project_id,
+                BizEvidenceMediaModel.status.in_(("sealed", "disposed")),
+                BizEvidenceMediaModel.is_deleted.is_(False),
+                BizEvidenceMediaModel.attested_at.is_not(None),
+            )
+            .order_by(BizEvidenceMediaModel.attested_at.desc())
+            .limit(1)
+        )
+        return attested_to_cn_date(last_attested)
+
     @staticmethod
     def _to_evidence_item(
         media: BizEvidenceMediaModel,
         project: BizProjectModel,
         node: BizProjectNodeModel | None,
         sub_table_group: str | None = None,
+        *,
+        project_last_attested_date: date | None = None,
     ) -> ComplianceEvidenceItemOutSchema:
         filename = media.storage_path.rsplit("/", 1)[-1] if "/" in media.storage_path else media.storage_path
         doc_nos = [d.strip() for d in (media.related_doc_nos or "").split(",") if d.strip()]
@@ -243,7 +274,12 @@ class TenantComplianceService:
             sub_table_group=sub_table_group,
             node_status=node.node_status if node else None,
         )
-        ret = evaluate_media_retention(media, project, node)
+        ret = evaluate_media_retention(
+            media,
+            project,
+            node,
+            project_last_attested_date=project_last_attested_date,
+        )
         return ComplianceEvidenceItemOutSchema(
             id=media.id,
             uuid=media.uuid,
@@ -349,12 +385,14 @@ class TenantComplianceService:
         rows = list((await self.db.scalars(stmt.order_by(BizEvidenceMediaModel.shot_at.desc(), BizEvidenceMediaModel.id.desc()))).all())
         nodes_map = await self._load_nodes_map(tenant_id, project_id)
         sub_group_map = await self._load_sub_table_group_map(nodes_map)
+        project_last_attested_date = await self._load_project_last_attested_date(tenant_id, project_id)
         items = [
             self._to_evidence_item(
                 m,
                 project,
                 (node := nodes_map.get(m.project_node_id) if m.project_node_id is not None else None),
                 sub_group_map.get(node.standard_node_id) if (node and node.standard_node_id is not None) else None,
+                project_last_attested_date=project_last_attested_date,
             )
             for m in rows
         ]
@@ -413,12 +451,14 @@ class TenantComplianceService:
         rows = list((await self.db.scalars(stmt.order_by(BizEvidenceMediaModel.id.asc()))).all())
         nodes_map = await self._load_nodes_map(tenant_id, project_id)
         sub_group_map = await self._load_sub_table_group_map(nodes_map)
+        project_last_attested_date = await self._load_project_last_attested_date(tenant_id, project_id)
         items = [
             self._to_evidence_item(
                 m,
                 project,
                 (node := nodes_map.get(m.project_node_id) if m.project_node_id is not None else None),
                 sub_group_map.get(node.standard_node_id) if (node and node.standard_node_id is not None) else None,
+                project_last_attested_date=project_last_attested_date,
             )
             for m in rows
         ]
@@ -679,15 +719,15 @@ class TenantComplianceService:
         if not pkg.is_file():
             raise CustomException(msg="归档包文件不存在或已被清理，请重新发起打包", code=RET.NOT_FOUND.code)
 
-        # 下载前校验归档包自身 SHA256
-        digest = hashlib.sha256()
-        with open(pkg, "rb") as fh:
-            while True:
-                chunk = fh.read(1024 * 1024)
-                if not chunk:
-                    break
-                digest.update(chunk)
-        if job.package_sha256 and digest.hexdigest().lower() != job.package_sha256.lower():
+        # 下载前校验归档包自身 SHA256（缺哈希 fail-closed，大文件哈希计算移至工作线程）
+        if not job.package_sha256:
+            raise CustomException(
+                msg="归档包完整性摘要缺失，已阻断下载",
+                code=RET.CONFLICT.code,
+                error_code=error_codes.EVIDENCE_INTEGRITY_MISMATCH,
+            )
+        computed_pkg_sha256 = await asyncio.to_thread(_compute_file_sha256, pkg)
+        if computed_pkg_sha256 != job.package_sha256.lower():
             raise CustomException(
                 msg="归档包自身完整性校验失败，已阻断下载",
                 code=RET.CONFLICT.code,
@@ -839,28 +879,32 @@ class TenantComplianceService:
                 error_code=error_codes.EVIDENCE_INTEGRITY_MISMATCH,
             )
 
-        await self.db.execute(
-            update(BizEvidenceMediaModel)
-            .where(
-                BizEvidenceMediaModel.id == media.id,
-                BizEvidenceMediaModel.tenant_id == tenant_id,
-                BizEvidenceMediaModel.integrity_status != "tampered",
+        try:
+            await self.db.execute(
+                update(BizEvidenceMediaModel)
+                .where(
+                    BizEvidenceMediaModel.id == media.id,
+                    BizEvidenceMediaModel.tenant_id == tenant_id,
+                    BizEvidenceMediaModel.integrity_status != "tampered",
+                )
+                .values(integrity_status="valid", updated_time=now, updated_id=user_id)
+                .execution_options(synchronize_session=False)
             )
-            .values(integrity_status="valid", updated_time=now, updated_id=user_id)
-            .execution_options(synchronize_session=False)
-        )
-        await write_identity_audit(
-            self.db,
-            event_type="evidence_media_download",
-            source="tenant",
-            operator_user_id=user_id,
-            tenant_id=tenant_id,
-            member_id=member_id,
-            result="success",
-            detail={"project_id": media.project_id, "media_id": media.id, "media_guid": media.media_guid},
-        )
-        filename = media.storage_path.rsplit("/", 1)[-1] if "/" in media.storage_path else f"{media.media_guid}.bin"
-        await self.db.commit()
+            await write_identity_audit(
+                self.db,
+                event_type="evidence_media_download",
+                source="tenant",
+                operator_user_id=user_id,
+                tenant_id=tenant_id,
+                member_id=member_id,
+                result="success",
+                detail={"project_id": media.project_id, "media_id": media.id, "media_guid": media.media_guid},
+            )
+            filename = media.storage_path.rsplit("/", 1)[-1] if "/" in media.storage_path else f"{media.media_guid}.bin"
+            await self.db.commit()
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
         return tmp_path, filename
 
     # ── 5. 四档留存判定与期满受控销毁（DoD #4）───────────────────────────
@@ -886,10 +930,16 @@ class TenantComplianceService:
             ).all()
         )
         nodes_map = await self._load_nodes_map(tenant_id, project_id)
+        project_last_attested_date = await self._load_project_last_attested_date(tenant_id, project_id)
         result: list[MediaRetentionItemOutSchema] = []
         for m in rows:
             node = nodes_map.get(m.project_node_id) if m.project_node_id is not None else None
-            ev = evaluate_media_retention(m, project, node)
+            ev = evaluate_media_retention(
+                m,
+                project,
+                node,
+                project_last_attested_date=project_last_attested_date,
+            )
             result.append(
                 MediaRetentionItemOutSchema(
                     media_id=m.id,
@@ -969,7 +1019,13 @@ class TenantComplianceService:
             if media.project_node_id is not None
             else None
         )
-        ev = evaluate_media_retention(media, project, node)
+        project_last_attested_date = await self._load_project_last_attested_date(tenant_id, project_id)
+        ev = evaluate_media_retention(
+            media,
+            project,
+            node,
+            project_last_attested_date=project_last_attested_date,
+        )
         if ev.disposal_state == "permanent_locked":
             raise CustomException(
                 msg=ev.reason,

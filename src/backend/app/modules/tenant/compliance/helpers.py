@@ -6,7 +6,7 @@ import os
 import re
 import stat
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
@@ -201,12 +201,21 @@ class MediaRetentionEvaluation:
     reason: str
 
 
+def attested_to_cn_date(dt: datetime | None) -> date | None:
+    """将平台存证时间戳（UTC，兼容 SQLite naive 读回）转为东八区日期。"""
+    if dt is None:
+        return None
+    aware = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return aware.astimezone(_CN_TZ).date()
+
+
 def evaluate_media_retention(
     media: BizEvidenceMediaModel,
     project: BizProjectModel,
     node: BizProjectNodeModel | None,
     *,
     today: date | None = None,
+    project_last_attested_date: date | None = None,
 ) -> MediaRetentionEvaluation:
     """严格落实四档留存期与 DEC-005 §六 风险节点（has_defect=true）全量永久保底。"""
     current_day = today or datetime.now(_CN_TZ).date()
@@ -252,11 +261,20 @@ def evaluate_media_retention(
         )
 
     completion_date = project.actual_completion_date
-    retain_until = (
-        add_years_safe(completion_date, retention_years)
-        if (completion_date is not None and retention_years is not None)
-        else None
-    )
+    media_attested_cn_date = attested_to_cn_date(media.attested_at)
+    if completion_date is not None and retention_years is not None:
+        # T-0028 DoD #7 / T-0036-E-P0-01：防倒填历史竣工日期兜底
+        # RetainUntilDate = max(actual_completion_date, 项目最后一条已固化证据 B302 日期) + 3/5 年
+        base_candidates = [
+            d
+            for d in (completion_date, project_last_attested_date, media_attested_cn_date)
+            if d is not None
+        ]
+        base_date: date | None = max(base_candidates)
+        retain_until = add_years_safe(base_date, retention_years)
+    else:
+        base_date = completion_date
+        retain_until = None
 
     if media.status == "disposed":
         return MediaRetentionEvaluation(
@@ -307,6 +325,13 @@ def evaluate_media_retention(
 
     assert retain_until is not None
     if current_day < retain_until:
+        if base_date is not None and completion_date is not None and base_date > completion_date:
+            locked_reason = (
+                f"尚未满 {retention_years} 年强制留存期，按竣工日期与项目末次存证日期取较晚值起算"
+                f"（到期日：{retain_until.isoformat()}），禁止销毁"
+            )
+        else:
+            locked_reason = f"尚未满 {retention_years} 年强制留存期（到期日：{retain_until.isoformat()}），禁止销毁"
         return MediaRetentionEvaluation(
             retention_class=retention_class,
             archive_policy=archive_policy,
@@ -317,7 +342,7 @@ def evaluate_media_retention(
             risk_node_permanent_floor=False,
             disposal_state="retained_locked",
             disposable=False,
-            reason=f"尚未满 {retention_years} 年强制留存期（到期日：{retain_until.isoformat()}），禁止销毁",
+            reason=locked_reason,
         )
 
     return MediaRetentionEvaluation(

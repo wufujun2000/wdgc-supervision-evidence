@@ -41,7 +41,7 @@ from app.modules.platform.node_library.service import BaselineService
 from app.modules.system.log.model import OperationLogModel
 from app.modules.task.storage.core.s3_adapter import S3StorageAdapter
 from app.modules.task.storage.node.model import StorageNodeModel
-from app.modules.tenant.compliance.helpers import sanitize_excel_cell
+from app.modules.tenant.compliance.helpers import _CN_TZ, add_years_safe, sanitize_excel_cell
 from app.modules.tenant.compliance.model import BizEvidenceArchiveJobModel, BizEvidenceDisposalRecordModel
 from app.modules.tenant.node_ext.schema import TenantNodeExtCreateSchema
 from app.modules.tenant.node_ext.service import ProjectBaselineLockService, TenantNodeExtService
@@ -889,10 +889,12 @@ def test_t0036_retention_floor_and_controlled_disposal(
     r_uncomp = _try_dispose(m_routine.id, env.owner.hdr, env.owner.password)
     assert r_uncomp.status_code == 409 and r_uncomp.json()["error_code"] == error_codes.EVIDENCE_DISPOSAL_FORBIDDEN
 
-    # 2) 将项目竣工日期设为 4 年前（普通 P 满 3 年可销毁；03 验收未满 5 年硬拒；风险节点与 V 类永久硬拒）
-    four_years_ago = date.today().replace(year=date.today().year - 4)
+    # 2) 将项目竣工日期倒填为 4 年前，但样本媒体仍为当日 attested_at（T-0036-E-P0-01 防倒填对抗验证）
+    today_cn = datetime.now(_CN_TZ).date()
+    four_years_ago = today_cn.replace(year=today_cn.year - 4)
     if four_years_ago.month == 2 and four_years_ago.day == 29:
         four_years_ago = four_years_ago.replace(day=28)
+    expected_backfill_retain_until = add_years_safe(today_cn, 3).isoformat()
 
     assert (
         test_client.post(
@@ -902,6 +904,51 @@ def test_t0036_retention_floor_and_controlled_disposal(
         ).status_code
         == 200
     )
+
+    ret_backfill = test_client.get(
+        f"/tenant/projects/{env.project_id}/compliance/retention",
+        headers=env.owner.hdr,
+    )
+    assert ret_backfill.status_code == 200
+    ret_map = {item["media_id"]: item for item in ret_backfill.json()["data"]}
+    assert ret_map[m_routine.id]["disposal_state"] == "retained_locked"
+    assert ret_map[m_routine.id]["disposable"] is False
+    assert ret_map[m_routine.id]["actual_completion_date"] == four_years_ago.isoformat()
+    assert ret_map[m_routine.id]["retain_until_date"] == expected_backfill_retain_until
+
+    search_backfill = test_client.get(
+        f"/tenant/projects/{env.project_id}/compliance/evidence/search",
+        params={"media_guid": m_routine.guid},
+        headers=env.owner.hdr,
+    )
+    assert search_backfill.status_code == 200
+    assert search_backfill.json()["data"]["items"][0]["disposal_state"] == "retained_locked"
+
+    r_backfill_deny = _try_dispose(m_routine.id, env.owner.hdr, env.owner.password)
+    assert r_backfill_deny.status_code == 409
+    assert r_backfill_deny.json()["error_code"] == error_codes.EVIDENCE_DISPOSAL_FORBIDDEN
+    assert "末次存证" in r_backfill_deny.json()["msg"]
+
+    async def _set_project_media_attested_at(target_day: date) -> None:
+        target_dt = datetime(target_day.year, target_day.month, target_day.day, 2, 0, tzinfo=UTC)
+        async with async_db_session() as db:
+            with cleared_tenant_context():
+                rows = list(
+                    (
+                        await db.scalars(
+                            select(BizEvidenceMediaModel).where(
+                                BizEvidenceMediaModel.project_id == env.project_id,
+                                BizEvidenceMediaModel.is_deleted.is_(False),
+                            )
+                        )
+                    ).all()
+                )
+                for row in rows:
+                    row.attested_at = target_dt
+                await db.commit()
+
+    # 将项目全部已固化媒体 attested_at 回拨至 4 年前：普通 P 满 3 年可销毁；03 验收未满 5 年硬拒；风险节点与 V 类永久硬拒
+    asyncio.run(_set_project_media_attested_at(four_years_ago))
 
     # 风险节点无标识常规履证 -> 永久保底 403 EX-16
     r_risk = _try_dispose(m_risk_plain.id, env.owner.hdr, env.owner.password)
@@ -940,8 +987,8 @@ def test_t0036_retention_floor_and_controlled_disposal(
     )
     assert att.status_code == 200 and att.content == _FAKE_PDF and att.headers.get("cache-control") == "no-store"
 
-    # 6) 03 验收普通 P 满 5 年后可受控处置
-    six_years_ago = date.today().replace(year=date.today().year - 6)
+    # 6) 03 验收普通 P 满 5 年后可受控处置（仅改竣工日期而末次存证仍在 4 年前时必须仍拦 409 EX-16）
+    six_years_ago = today_cn.replace(year=today_cn.year - 6)
     if six_years_ago.month == 2 and six_years_ago.day == 29:
         six_years_ago = six_years_ago.replace(day=28)
 
@@ -964,6 +1011,11 @@ def test_t0036_retention_floor_and_controlled_disposal(
                 assert "Wrong#Pwd999" not in blob
 
     asyncio.run(_age_completion_and_check_no_pwd_leak())
+    r_acc_still_locked = _try_dispose(m_acc.id, env.owner.hdr, env.owner.password)
+    assert r_acc_still_locked.status_code == 409
+    assert r_acc_still_locked.json()["error_code"] == error_codes.EVIDENCE_DISPOSAL_FORBIDDEN
+
+    asyncio.run(_set_project_media_attested_at(six_years_ago))
     r_acc_ok = _try_dispose(m_acc.id, env.owner.hdr, env.owner.password)
     assert r_acc_ok.status_code == 201, r_acc_ok.text
     assert forbidden == []
@@ -1085,7 +1137,44 @@ def test_t0036_remediation_guards_and_cross_tenant_isolation(
         )
         assert r_ri.status_code == 409 and r_ri.json()["error_code"] == error_codes.PROJECT_WRITE_FORBIDDEN_IN_STATUS
 
-    # 此时项目已竣工满 6 年：验证伪造魔数和超 10 MiB 审批单均返 422
+    # T-0036-E-P0-01：项目竣工日期倒填至 2020-01-01 但证据仍为当日存证时，强拦 409 EX-16
+    r_backfill_blocked = test_client.post(
+        f"/tenant/projects/{pid}/compliance/disposals",
+        data={
+            "media_id": str(m_old.id),
+            "approval_no": "XH-BACKFILL",
+            "approver_name": "陈总工",
+            "disposal_reason": "倒填测试",
+            "operator_password": env.owner.password,
+        },
+        files={"approval_file": ("approval.pdf", _FAKE_PDF, "application/pdf")},
+        headers=env.owner.hdr,
+    )
+    assert r_backfill_blocked.status_code == 409
+    assert r_backfill_blocked.json()["error_code"] == error_codes.EVIDENCE_DISPOSAL_FORBIDDEN
+
+    # 回拨该项目全部已固化证据 attested_at 至 2020-01-01，以继续覆盖伪造魔数与超 10 MiB 附件校验（422）
+    async def _backdate_all_media() -> None:
+        old_dt = datetime(2020, 1, 1, 2, 0, tzinfo=UTC)
+        async with async_db_session() as db:
+            with cleared_tenant_context():
+                rows = list(
+                    (
+                        await db.scalars(
+                            select(BizEvidenceMediaModel).where(
+                                BizEvidenceMediaModel.project_id == pid,
+                                BizEvidenceMediaModel.is_deleted.is_(False),
+                            )
+                        )
+                    ).all()
+                )
+                for row in rows:
+                    row.attested_at = old_dt
+                await db.commit()
+
+    asyncio.run(_backdate_all_media())
+
+    # 此时项目竣工与证据存证均已满 6 年：验证伪造魔数和超 10 MiB 审批单均返 422
     r_fake_magic = test_client.post(
         f"/tenant/projects/{pid}/compliance/disposals",
         data={
@@ -1113,4 +1202,95 @@ def test_t0036_remediation_guards_and_cross_tenant_isolation(
         headers=env.owner.hdr,
     )
     assert r_oversize.status_code == 422
+
+    # 5) T-0036-E-P2-01：归档下载异常禁缓存、package_sha256 空值 fail-closed、单件下载提交异常清临时文件
+    r_blocked_dl = test_client.get(
+        f"/tenant/projects/{pid}/compliance/archive-jobs/{job_id}/download",
+        headers=env.sz.hdr,
+    )
+    assert r_blocked_dl.status_code == 409
+    assert r_blocked_dl.json()["error_code"] == error_codes.EVIDENCE_INTEGRITY_MISMATCH
+    assert r_blocked_dl.headers.get("cache-control") == "no-store"
+
+    # 创建一个 package_sha256 为空的 completed 归档任务，确认 fail-closed 拦截且带 no-store
+    from app.modules.tenant.compliance.archive_worker import ARCHIVE_STORAGE_ROOT
+    from app.modules.tenant.compliance.helpers import ensure_private_dir
+
+    ensure_private_dir(ARCHIVE_STORAGE_ROOT)
+    fake_zip_path = ARCHIVE_STORAGE_ROOT / f"missing_hash_{uuid.uuid4().hex[:8]}.zip"
+    fake_zip_path.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    try:
+        async def _create_no_hash_job() -> int:
+            async with async_db_session() as db:
+                with cleared_tenant_context():
+                    prj = await db.get(BizProjectModel, pid)
+                    assert prj is not None
+                    job = BizEvidenceArchiveJobModel(
+                        tenant_id=prj.tenant_id,
+                        project_id=pid,
+                        job_no=f"ARC-NOHASH-{uuid.uuid4().hex[:8]}",
+                        category_scope="ALL",
+                        include_statutory_tables=False,
+                        status="completed",
+                        package_filename=fake_zip_path.name,
+                        package_path=str(fake_zip_path),
+                        package_size=fake_zip_path.stat().st_size,
+                        package_sha256="",
+                        total_objects=0,
+                        verified_objects=0,
+                        tampered_count=0,
+                        created_id=env.sz.uid,
+                        updated_id=env.sz.uid,
+                    )
+                    db.add(job)
+                    await db.commit()
+                    return int(job.id)
+
+        no_hash_job_id = asyncio.run(_create_no_hash_job())
+        r_no_hash_dl = test_client.get(
+            f"/tenant/projects/{pid}/compliance/archive-jobs/{no_hash_job_id}/download",
+            headers=env.sz.hdr,
+        )
+        assert r_no_hash_dl.status_code == 409
+        assert r_no_hash_dl.json()["error_code"] == error_codes.EVIDENCE_INTEGRITY_MISMATCH
+        assert r_no_hash_dl.headers.get("cache-control") == "no-store"
+    finally:
+        fake_zip_path.unlink(missing_ok=True)
+
+    # 单件下载在 db.commit() 抛异常时自动清理临时文件
+    from app.core.base_schema import AuthSchema
+    from app.core.tenant_context import TenantRequestContext
+    from app.modules.tenant.compliance.service import SINGLE_DOWNLOAD_TEMP_ROOT, TenantComplianceService
+
+    async def _verify_single_download_commit_cleanup() -> None:
+        ensure_private_dir(SINGLE_DOWNLOAD_TEMP_ROOT)
+        before_files = set(SINGLE_DOWNLOAD_TEMP_ROOT.iterdir())
+        async with async_db_session() as db:
+            orig_commit = db.commit
+
+            async def _boom_commit() -> None:
+                raise RuntimeError("simulated db commit failure")
+
+            db.commit = _boom_commit  # type: ignore[method-assign]
+            auth = AuthSchema(
+                user=SimpleNamespace(id=env.sz.uid, username="sz", name="sz", is_superuser=False),
+                check_data_scope=False,
+            )
+            TenantRequestContext.set(
+                TenantRequestContext(
+                    tenant_id=env.tenant_id,
+                    member_id=env.sz.member_id,
+                    read_only=False,
+                )
+            )
+            try:
+                with pytest.raises(RuntimeError, match="simulated db commit failure"):
+                    await TenantComplianceService(auth, db).prepare_single_media_download(m_old.id)
+            finally:
+                TenantRequestContext.clear()
+                db.commit = orig_commit  # type: ignore[method-assign]
+        after_files = set(SINGLE_DOWNLOAD_TEMP_ROOT.iterdir())
+        assert after_files == before_files
+
+    asyncio.run(_verify_single_download_commit_cleanup())
     assert forbidden == []

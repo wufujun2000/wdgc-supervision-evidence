@@ -10,9 +10,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.response import ResponseSchema, SuccessResponse
+from app.common.response import ErrorResponse, ResponseSchema, SuccessResponse
 from app.core.base_schema import AuthSchema
 from app.core.dependencies import db_getter, get_current_user, redis_getter
+from app.core.exceptions import CustomException
 from app.core.router_class import OperationLogRoute
 
 from .helpers import APPROVAL_MAX_BYTES, build_content_disposition
@@ -29,6 +30,17 @@ from .schema import (
 from .service import TenantComplianceService
 
 TenantComplianceRouter = APIRouter(route_class=OperationLogRoute, tags=["租户-合规出证与归档销毁"])
+
+
+def _no_store_error(exc: CustomException) -> JSONResponse:
+    response = ErrorResponse(
+        msg=exc.msg,
+        code=exc.code,
+        status_code=exc.status_code,
+        error_code=exc.error_code,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @TenantComplianceRouter.get(
@@ -181,8 +193,11 @@ async def download_archive_job_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     project_id: Annotated[int, Path(description="项目ID", ge=1)],
     job_id: Annotated[int, Path(description="归档任务ID", ge=1)],
-) -> FileResponse:
-    pkg_path, filename = await TenantComplianceService(auth, db).prepare_archive_job_download(project_id, job_id)
+) -> Response:
+    try:
+        pkg_path, filename = await TenantComplianceService(auth, db).prepare_archive_job_download(project_id, job_id)
+    except CustomException as exc:
+        return _no_store_error(exc)
     return FileResponse(
         path=str(pkg_path),
         media_type="application/zip",
@@ -267,10 +282,13 @@ async def download_disposal_attachment_controller(
     db: Annotated[AsyncSession, Depends(db_getter)],
     project_id: Annotated[int, Path(description="项目ID", ge=1)],
     disposal_id: Annotated[int, Path(description="销毁台账ID", ge=1)],
-) -> FileResponse:
-    att_path, filename, content_type = await TenantComplianceService(auth, db).prepare_disposal_attachment_download(
-        project_id, disposal_id
-    )
+) -> Response:
+    try:
+        att_path, filename, content_type = await TenantComplianceService(auth, db).prepare_disposal_attachment_download(
+            project_id, disposal_id
+        )
+    except CustomException as exc:
+        return _no_store_error(exc)
     return FileResponse(
         path=str(att_path),
         media_type=content_type,
