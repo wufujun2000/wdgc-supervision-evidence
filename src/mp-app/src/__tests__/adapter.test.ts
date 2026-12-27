@@ -12,7 +12,7 @@ import {
   resolveTaskActionGuard,
   toBackendNodeSource,
 } from '@/adapter'
-import { formatBackendDeadlineToCnYmd, isDeadlineOverdue } from '@/utils/date'
+import { formatBackendDeadlineToCnYmd, formatDateTime, isDeadlineOverdue } from '@/utils/date'
 
 describe('adapter.ts — 节点来源、媒体契约、4项齐件与读写分离', () => {
   it('显式映射 node_source 并强制互斥提交来源 ID', () => {
@@ -165,11 +165,18 @@ describe('adapter.ts — 节点来源、媒体契约、4项齐件与读写分离
     expect(computeHazardReadiness(1, full).allReady).toBe(true)
   })
 
-  it('东八区 rectify_deadline 转换、tampered 阻断预览与服务端文件名提取', () => {
+  it('东八区 rectify_deadline 转换（兼容无后缀东八区与 UTC ISO）、tampered 阻断预览与服务端文件名提取', () => {
     // UTC 15:59:59 对应东八区当日 23:59:59，不跨日偏移
     expect(formatBackendDeadlineToCnYmd('2026-12-30T15:59:59Z')).toBe('2026-12-30')
+    // 后端 SuccessResponse 真实序列化的无后缀东八区时间（严禁误补 Z 偏移为 2026-12-31）
+    expect(formatBackendDeadlineToCnYmd('2026-12-30 23:59:59')).toBe('2026-12-30')
+    expect(formatBackendDeadlineToCnYmd('2026-12-30T23:59:59')).toBe('2026-12-30')
+    expect(formatBackendDeadlineToCnYmd('2026-12-30')).toBe('2026-12-30')
+    expect(formatDateTime('2026-12-30 18:05:59')).toBe('2026-12-30 18:05')
     expect(isDeadlineOverdue('2026-12-30T15:59:59Z', Date.parse('2026-12-30T23:59:58+08:00'))).toBe(false)
     expect(isDeadlineOverdue('2026-12-30T15:59:59Z', Date.parse('2026-12-31T00:00:00+08:00'))).toBe(true)
+    expect(isDeadlineOverdue('2026-12-30 23:59:59', Date.parse('2026-12-30T23:59:58+08:00'))).toBe(false)
+    expect(isDeadlineOverdue('2026-12-30 23:59:59', Date.parse('2026-12-31T00:00:00+08:00'))).toBe(true)
 
     const adapted = adaptMediaOut({
       id: 9,

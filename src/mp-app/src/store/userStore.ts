@@ -150,7 +150,7 @@ export const useUserStore = defineStore('appUserInfo', {
       catch (error) {
         console.error('登出失败', error)
       }
-      // 仅用于页面刷新；如企业冻结，保留 mpSession 中只读历史供 P-MP-05 核查
+      // 退出登录时统一清理本地令牌、用户信息与业务会话缓存，防止跨账号残留
       finally {
         this.clearAll() // 清除本地的 token 与用户信息
         useMpSessionStore().resetSessionData()

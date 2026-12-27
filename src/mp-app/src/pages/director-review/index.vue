@@ -56,12 +56,13 @@ async function openTask(task: AdaptedNodeTask) {
   }
 }
 
-async function handleSubmitComment(content: string) {
+async function handleSubmitComment(content: string, onSuccess?: () => void) {
   if (!activeNodeId.value)
     return
   submitting.value = true
   try {
     await sessionStore.addDirectorReview(activeNodeId.value, content)
+    onSuccess?.()
     uni.showToast({ title: '已追加审阅批注', icon: 'success' })
   }
   catch (err) {

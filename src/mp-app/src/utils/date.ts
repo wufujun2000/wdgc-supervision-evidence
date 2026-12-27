@@ -6,14 +6,35 @@
 const WEEKDAY_NAMES = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
 const CN_OFFSET_MS = 8 * 60 * 60 * 1000
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
+const TZ_SUFFIX_RE = /(?:Z|[+-]\d{2}:\d{2})$/i
+const NAIVE_DATETIME_RE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n)
 }
 
-/** 转为东八区 Date（用 UTC getter 读取东八区年月日时分） */
+/** 转为东八区 Date（用 UTC getter 读取东八区年月日时分）；无时区后缀字符串按后端东八区语义解析 */
 function toCnShiftedDate(input: Date | string | number): Date | null {
-  const ms = input instanceof Date ? input.getTime() : (typeof input === 'number' ? input : Date.parse(input))
+  let ms: number
+  if (input instanceof Date) {
+    ms = input.getTime()
+  }
+  else if (typeof input === 'number') {
+    ms = input
+  }
+  else {
+    const trimmed = input.trim()
+    if (DATE_ONLY_RE.test(trimmed)) {
+      ms = Date.parse(`${trimmed}T00:00:00+08:00`)
+    }
+    else if (!TZ_SUFFIX_RE.test(trimmed)) {
+      const m = NAIVE_DATETIME_RE.exec(trimmed)
+      ms = m ? Date.parse(`${m[1]}T${m[2]}+08:00`) : Date.parse(trimmed)
+    }
+    else {
+      ms = Date.parse(trimmed)
+    }
+  }
   if (Number.isNaN(ms))
     return null
   return new Date(ms + CN_OFFSET_MS)
@@ -43,8 +64,8 @@ export function formatDateTime(input: Date | string | number | null | undefined 
 }
 
 /**
- * 将后端返回的 rectify_deadline（UTC ISO datetime 或纯日期字符串）
- * 统一转换为东八区 YYYY-MM-DD（保留 23:59:59+08:00 截止日语义）。
+ * 将后端返回的 rectify_deadline（UTC ISO、东八区带偏移 ISO、后端 SuccessResponse 无后缀东八区时间或纯日期）
+ * 统一转换为东八区 YYYY-MM-DD（保留 23:59:59+08:00 截止日语义，严禁将无后缀东八区时间误补 Z 导致 +1 天偏移）。
  */
 export function formatBackendDeadlineToCnYmd(raw: string | null | undefined): string | null {
   if (!raw)
@@ -54,9 +75,12 @@ export function formatBackendDeadlineToCnYmd(raw: string | null | undefined): st
     return null
   if (DATE_ONLY_RE.test(trimmed))
     return trimmed
-  // 后端有时返回无时区后缀但语义为 UTC 的 ISO 字符串，补 Z 后再按东八区换算
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed) ? trimmed : `${trimmed}Z`
-  const shifted = toCnShiftedDate(normalized)
+  if (!TZ_SUFFIX_RE.test(trimmed)) {
+    const naiveMatch = NAIVE_DATETIME_RE.exec(trimmed)
+    if (naiveMatch)
+      return naiveMatch[1]
+  }
+  const shifted = toCnShiftedDate(trimmed)
   if (!shifted)
     return null
   return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`

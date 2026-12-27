@@ -165,7 +165,7 @@ async function handleForcedPwdSuccess() {
     <view class="login-body">
       <LoginBrandHeader />
 
-      <view v-if="frozenTip" class="frozen-banner">
+      <view v-if="frozenTip || sessionStore.enterpriseFrozen" class="frozen-banner">
         <text>当前所属企业已被冻结，已拦截新写入请求；如需查阅历史记录请核验账号状态或联系平台支持。</text>
       </view>
 

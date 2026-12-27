@@ -1,9 +1,38 @@
-import type { MediaTypeCode } from '@/constants/enums'
+import type { ConstructionStageCode, MediaTypeCode, NonCatalogSubdirKey } from '@/constants/enums'
 import { defineStore } from 'pinia'
-import { formatDateTime } from '@/utils/date'
+import { buildCatalogMediaDraftPayload, buildNonListMediaDraftPayload } from '@/adapter'
+import { EvidenceMediaAPI } from '@/api/module_evidence'
+import { formatDateTime, toCnIsoNow } from '@/utils/date'
 import { uploadEvidenceFile } from '@/utils/evidenceUpload'
 
-export type UploadQueueStatus = 'uploading' | 'paused' | 'failed' | 'completed'
+export type UploadQueueStatus = 'uploading' | 'paused' | 'failed' | 'uploaded_pending_seal' | 'completed'
+
+export type UploadQueueDraftMeta
+  = | {
+    kind: 'catalog'
+    projectNodeId: number
+    rectifyUiTag: '_QZ' | '_GZ' | '_HW' | null
+    shotAt: string
+    relatedDocNos: string
+    coreRiskBrief: string
+    mediaGuid: string
+    supplementNote: string | null
+    gps: string | null
+    bimComponentCode: string | null
+    siteLocationDesc: string | null
+  }
+  | {
+    kind: 'nonlist'
+    subdirKey: NonCatalogSubdirKey
+    stageCode: ConstructionStageCode
+    shotAt: string
+    relatedDocNos: string
+    coreRiskBrief: string
+    mediaGuid: string
+    supervisionInspectNo: string | null
+    supplementNote: string | null
+    siteLocationDesc: string | null
+  }
 
 export interface UploadQueueItem {
   id: string
@@ -22,6 +51,8 @@ export interface UploadQueueItem {
   receivedChunks: number
   percent: number
   sessionId: string | null
+  createdDraftId: number | null
+  draftMeta: UploadQueueDraftMeta | null
   status: UploadQueueStatus
   errorReason: string
   updatedAt: string
@@ -52,6 +83,8 @@ export const useUploadQueueStore = defineStore('mpUploadQueue', {
       fileName: string
       fileSizeBytes: number
       sessionId?: string | null
+      createdDraftId?: number | null
+      draftMeta?: UploadQueueDraftMeta | null
       status?: UploadQueueStatus
       errorReason?: string
     }): UploadQueueItem {
@@ -73,6 +106,8 @@ export const useUploadQueueStore = defineStore('mpUploadQueue', {
         receivedChunks: params.status === 'completed' ? totalChunks : 0,
         percent: params.status === 'completed' ? 100 : 0,
         sessionId: params.sessionId ?? null,
+        createdDraftId: params.createdDraftId ?? null,
+        draftMeta: params.draftMeta ?? null,
         status: params.status ?? 'paused',
         errorReason: params.errorReason ?? '',
         updatedAt: formatDateTime(),
@@ -92,34 +127,91 @@ export const useUploadQueueStore = defineStore('mpUploadQueue', {
       }
     },
 
-    async resumeItem(id: string): Promise<boolean> {
+    async resumeItem(id: string): Promise<'completed' | 'uploaded_pending_seal' | 'failed'> {
       const item = this.items.find(i => i.id === id)
       if (!item || item.status === 'completed' || item.status === 'uploading')
-        return false
+        return 'failed'
       this.updateItem(id, { status: 'uploading', errorReason: '' })
-      const task = uploadEvidenceFile({
-        projectId: item.projectId,
-        filePath: item.filePath,
-        fileSize: item.fileSizeBytes,
-        onProgress: (progress) => {
-          this.updateItem(id, {
-            receivedChunks: progress.received,
-            totalChunks: progress.total,
-            percent: progress.percent,
-          })
-        },
-      })
-      activeTasks.set(id, task)
       try {
-        const res = await task
+        let sessionId = item.sessionId
+        if (!sessionId) {
+          const task = uploadEvidenceFile({
+            projectId: item.projectId,
+            filePath: item.filePath,
+            fileSize: item.fileSizeBytes,
+            onProgress: (progress) => {
+              this.updateItem(id, {
+                receivedChunks: progress.received,
+                totalChunks: progress.total,
+                percent: progress.percent,
+              })
+            },
+          })
+          activeTasks.set(id, task)
+          const res = await task
+          sessionId = res.sessionId
+          this.updateItem(id, {
+            sessionId,
+            receivedChunks: item.totalChunks,
+            percent: 100,
+          })
+        }
+
+        // 无草稿元数据的存量记录绝不误标「已完成上传」，提示回节点完成固化
+        if (!item.draftMeta) {
+          this.updateItem(id, {
+            status: 'uploaded_pending_seal',
+            errorReason: '分片已上传，但缺少固化草稿元数据，请返回对应节点完成存证固化。',
+          })
+          return 'uploaded_pending_seal'
+        }
+
+        let draftId = item.createdDraftId
+        if (!draftId) {
+          const meta = item.draftMeta
+          const payload = meta.kind === 'catalog'
+            ? buildCatalogMediaDraftPayload({
+                sessionId,
+                projectNodeId: meta.projectNodeId,
+                mediaType: item.mediaType,
+                rectifyUiTag: meta.rectifyUiTag,
+                shotAt: meta.shotAt,
+                clientClock: toCnIsoNow(),
+                relatedDocNos: meta.relatedDocNos,
+                coreRiskBrief: meta.coreRiskBrief,
+                mediaGuid: meta.mediaGuid,
+                supplementNote: meta.supplementNote,
+                gps: meta.gps,
+                bimComponentCode: meta.bimComponentCode,
+                siteLocationDesc: meta.siteLocationDesc,
+              })
+            : buildNonListMediaDraftPayload({
+                sessionId,
+                subdirKey: meta.subdirKey,
+                stageCode: meta.stageCode,
+                mediaType: item.mediaType,
+                shotAt: meta.shotAt,
+                clientClock: toCnIsoNow(),
+                relatedDocNos: meta.relatedDocNos,
+                coreRiskBrief: meta.coreRiskBrief,
+                mediaGuid: meta.mediaGuid,
+                supervisionInspectNo: meta.supervisionInspectNo,
+                supplementNote: meta.supplementNote,
+                siteLocationDesc: meta.siteLocationDesc,
+              })
+          const draft = await EvidenceMediaAPI.createDraft(payload)
+          draftId = draft.id
+          this.updateItem(id, { createdDraftId: draftId })
+        }
+
+        await EvidenceMediaAPI.seal(draftId)
         this.updateItem(id, {
-          sessionId: res.sessionId,
           receivedChunks: item.totalChunks,
           percent: 100,
           status: 'completed',
           errorReason: '',
         })
-        return true
+        return 'completed'
       }
       catch (err) {
         const message = err instanceof Error ? err.message : '续传失败，请检查网络后重试'
@@ -127,7 +219,7 @@ export const useUploadQueueStore = defineStore('mpUploadQueue', {
           status: (err as Error)?.name === 'AbortError' ? 'paused' : 'failed',
           errorReason: message,
         })
-        return false
+        return 'failed'
       }
       finally {
         activeTasks.delete(id)

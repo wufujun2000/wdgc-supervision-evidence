@@ -203,6 +203,10 @@ def seed_mp_e2e_scenario_sync(
                 RoleModel.status == 0,
             )
         )
+        if default_role is None:
+            if expected_database is not None:
+                raise SeedError("目标库缺失种子角色「普通用户」（data_scope=1），已中止以免账号无法读取 current/info")
+            print("[seed_mp_e2e_scenario] WARNING: 未找到「普通用户」角色，跳过角色挂接（仅限无角色表的极简测试库）", file=sys.stderr)
         users_by_name: dict[str, UserModel] = {}
         members_by_name: dict[str, BizTenantMemberModel] = {}
         for spec in DEMO_USERS:

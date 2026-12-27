@@ -45,7 +45,7 @@ onShow(async () => {
 async function handleSubmit(payload: {
   subdirKey: NonCatalogSubdirKey
   stageCode: ConstructionStageCode
-  draft: LocalDraftMedia
+  drafts: LocalDraftMedia[]
   coreRiskBrief: string
   siteLocationDesc: string
   relatedDocNos: string

@@ -15,7 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:show': [value: boolean]
-  'submitComment': [content: string]
+  'submitComment': [content: string, onSuccess?: () => void]
   'previewMedia': [item: AdaptedMediaItem]
   'verifyHash': [mediaId: number]
 }>()
@@ -28,8 +28,9 @@ function handleSubmit() {
     uni.showToast({ title: '请填写审阅批注内容', icon: 'none' })
     return
   }
-  emit('submitComment', clean)
-  commentText.value = ''
+  emit('submitComment', clean, () => {
+    commentText.value = ''
+  })
 }
 </script>
 

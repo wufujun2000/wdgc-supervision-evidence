@@ -25,8 +25,17 @@ const items = computed(() =>
 const pendingCount = computed(() => items.value.filter(i => i.status !== 'completed').length)
 
 async function handleResume(id: string) {
-  const ok = await queueStore.resumeItem(id)
-  uni.showToast({ title: ok ? '续传完成' : '续传未完成，会话已保留', icon: ok ? 'success' : 'none' })
+  const status = await queueStore.resumeItem(id)
+  if (status === 'completed') {
+    await sessionStore.refreshCurrentProject().catch(() => {})
+    uni.showToast({ title: '已续传并完成存证固化', icon: 'success' })
+    return
+  }
+  if (status === 'uploaded_pending_seal') {
+    uni.showToast({ title: '分片已传，请回节点完成固化', icon: 'none' })
+    return
+  }
+  uni.showToast({ title: '续传未完成，会话已保留', icon: 'none' })
 }
 
 async function handlePause(id: string) {

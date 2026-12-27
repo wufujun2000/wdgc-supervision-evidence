@@ -19,7 +19,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  appendMedia: [payload: { drafts: LocalDraftMedia[], rectifyUiTag: '_QZ' | '_GZ' | '_HW', relatedDocNos?: string }]
+  appendMedia: [payload: { drafts: LocalDraftMedia[], rectifyUiTag: '_QZ' | '_GZ' | '_HW', relatedDocNos?: string, onSuccess?: () => void }]
   saveRectifyInfo: [payload: { submitNote: string, rectifyDeadline: string }]
   closeHazard: [payload: { rectifyNote: string }]
   previewMedia: [item: AdaptedMediaItem]
@@ -68,8 +68,12 @@ function submitStep(
     return
   const docNos = Array.from(new Set(drafts.map(d => d.docNo).filter(Boolean))).join(',')
   confirmSeal(`固化${label}`, `即将上传并锁定 ${drafts.length} 件【${label}】证据。`, () => {
-    emit('appendMedia', { drafts: [...drafts], rectifyUiTag, relatedDocNos: docNos || undefined })
-    clear()
+    emit('appendMedia', {
+      drafts: [...drafts],
+      rectifyUiTag,
+      relatedDocNos: docNos || undefined,
+      onSuccess: clear,
+    })
   })
 }
 

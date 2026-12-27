@@ -16,7 +16,7 @@ const emit = defineEmits<{
   'submit': [payload: {
     subdirKey: NonCatalogSubdirKey
     stageCode: ConstructionStageCode
-    draft: LocalDraftMedia
+    drafts: LocalDraftMedia[]
     coreRiskBrief: string
     siteLocationDesc: string
     relatedDocNos: string
@@ -79,7 +79,7 @@ function handleSubmit() {
       emit('submit', {
         subdirKey: subdirKey.value,
         stageCode: stageCode.value,
-        draft: drafts.value[0],
+        drafts: [...drafts.value],
         coreRiskBrief: coreRiskBrief.value.trim(),
         siteLocationDesc: siteLocationDesc.value.trim(),
         relatedDocNos: relatedDocNos.value.trim(),
@@ -146,7 +146,7 @@ function handleSubmit() {
           <text class="field-label">
             核心风险简述（必填 B010）
           </text>
-          <wd-input v-model="coreRiskBrief" placeholder="简述演练/督查/事故情况" clearable no-border />
+          <wd-input v-model="coreRiskBrief" :maxlength="256" placeholder="简述演练/督查/事故情况" clearable no-border />
         </view>
         <view class="input-box">
           <text class="field-label">

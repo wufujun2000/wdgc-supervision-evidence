@@ -48,6 +48,9 @@ export interface LocalDraftMedia {
   pageIndex?: number
   title: string
   capturedAtIso: string
+  /** 固定幂等 GUID 与已固化 ID，防止部分失败重试时重复上传入库 */
+  mediaGuid?: string
+  sealedMediaId?: number
 }
 
 function isFrozenError(err: unknown): boolean {
@@ -128,6 +131,7 @@ export const useMpSessionStore = defineStore('mpSession', {
       return state.mediaItems.filter(m => m.project_node_id === null && !m.is_deleted)
     },
 
+    /** 返回节点下全部未删除媒体（含草稿与已固化；齐件/数量统计点须显式过滤 status === 'sealed'） */
     projectSealedMediaByNode(state): (nodeId: number) => AdaptedMediaItem[] {
       return (nodeId: number) =>
         state.mediaItems.filter(m => m.project_node_id === nodeId && !m.is_deleted)
@@ -271,6 +275,21 @@ export const useMpSessionStore = defineStore('mpSession', {
     }): Promise<AdaptedMediaItem> {
       const queueStore = useUploadQueueStore()
       const userId = useUserStore().userInfo?.id ?? null
+      const mediaGuid = params.draft.mediaGuid || generateMediaGuid()
+      params.draft.mediaGuid = mediaGuid
+      const draftMeta = {
+        kind: 'catalog' as const,
+        projectNodeId: params.task.id,
+        rectifyUiTag: params.rectifyUiTag,
+        shotAt: params.draft.capturedAtIso,
+        relatedDocNos: params.relatedDocNos ?? params.draft.docNo ?? '',
+        coreRiskBrief: params.coreRiskBrief,
+        mediaGuid,
+        supplementNote: params.supplementNote ?? null,
+        gps: params.gps ?? null,
+        bimComponentCode: params.bimComponentCode ?? null,
+        siteLocationDesc: params.task.site_part,
+      }
       const qItem = queueStore.enqueue({
         projectId: params.task.project_id,
         userId,
@@ -282,6 +301,7 @@ export const useMpSessionStore = defineStore('mpSession', {
         filePath: params.draft.tempFilePath,
         fileName: params.draft.title,
         fileSizeBytes: params.draft.sizeBytes,
+        draftMeta,
         status: 'uploading',
       })
       try {
@@ -307,14 +327,16 @@ export const useMpSessionStore = defineStore('mpSession', {
           clientClock: toCnIsoNow(),
           relatedDocNos: params.relatedDocNos ?? params.draft.docNo ?? '',
           coreRiskBrief: params.coreRiskBrief,
-          mediaGuid: generateMediaGuid(),
+          mediaGuid,
           supplementNote: params.supplementNote ?? null,
           gps: params.gps ?? null,
           bimComponentCode: params.bimComponentCode ?? null,
           siteLocationDesc: params.task.site_part,
         })
         const createdDraft = await EvidenceMediaAPI.createDraft(draftPayload)
+        queueStore.updateItem(qItem.id, { createdDraftId: createdDraft.id })
         const sealed = await EvidenceMediaAPI.seal(createdDraft.id)
+        params.draft.sealedMediaId = sealed.id
         queueStore.updateItem(qItem.id, { status: 'completed', receivedChunks: qItem.totalChunks, percent: 100 })
         return adaptMediaOut(sealed)
       }
@@ -339,6 +361,8 @@ export const useMpSessionStore = defineStore('mpSession', {
       const all = [...params.drafts, ...params.paperDocs]
       const docNos = Array.from(new Set(params.paperDocs.map(d => d.docNo).filter(Boolean))).join(',')
       for (const d of all) {
+        if (d.sealedMediaId)
+          continue
         // 严格解耦：常规履证无论是否勾选风险，rectifyUiTag 恒为 null，绝不转为 _QZ
         await this.uploadAndSealCatalogItem({
           task: params.task,
@@ -368,6 +392,8 @@ export const useMpSessionStore = defineStore('mpSession', {
       relatedDocNos?: string
     }) {
       for (const d of params.drafts) {
+        if (d.sealedMediaId)
+          continue
         await this.uploadAndSealCatalogItem({
           task: params.task,
           draft: d,
@@ -414,7 +440,7 @@ export const useMpSessionStore = defineStore('mpSession', {
     async submitNonListEvidence(params: {
       subdirKey: NonCatalogSubdirKey
       stageCode: ConstructionStageCode
-      draft: LocalDraftMedia
+      drafts: LocalDraftMedia[]
       coreRiskBrief: string
       siteLocationDesc: string
       relatedDocNos?: string
@@ -425,59 +451,83 @@ export const useMpSessionStore = defineStore('mpSession', {
         throw new Error('请先选择项目')
       const queueStore = useUploadQueueStore()
       const userId = useUserStore().userInfo?.id ?? null
-      const qItem = queueStore.enqueue({
-        projectId: this.selectedProjectId,
-        userId,
-        taskId: null,
-        nodeCode: 'T-00',
-        processName: params.coreRiskBrief,
-        sitePart: params.siteLocationDesc,
-        mediaType: params.draft.mediaType,
-        filePath: params.draft.tempFilePath,
-        fileName: params.draft.title,
-        fileSizeBytes: params.draft.sizeBytes,
-        status: 'uploading',
-      })
-      try {
-        const uploaded = await uploadEvidenceFile({
-          projectId: this.selectedProjectId,
-          filePath: params.draft.tempFilePath,
-          fileSize: params.draft.sizeBytes,
-          onProgress: (progress) => {
-            queueStore.updateItem(qItem.id, {
-              receivedChunks: progress.received,
-              totalChunks: progress.total,
-              percent: progress.percent,
-            })
-          },
-        })
-        const draftPayload = buildNonListMediaDraftPayload({
-          sessionId: uploaded.sessionId,
+      const results = []
+      for (const draft of params.drafts) {
+        if (draft.sealedMediaId)
+          continue
+        const mediaGuid = draft.mediaGuid || generateMediaGuid()
+        draft.mediaGuid = mediaGuid
+        const draftMeta = {
+          kind: 'nonlist' as const,
           subdirKey: params.subdirKey,
           stageCode: params.stageCode,
-          mediaType: params.draft.mediaType,
-          shotAt: params.draft.capturedAtIso,
-          clientClock: toCnIsoNow(),
-          relatedDocNos: params.relatedDocNos,
+          shotAt: draft.capturedAtIso,
+          relatedDocNos: params.relatedDocNos ?? '',
           coreRiskBrief: params.coreRiskBrief,
-          mediaGuid: generateMediaGuid(),
-          supervisionInspectNo: params.supervisionInspectNo,
-          supplementNote: params.supplementNote,
+          mediaGuid,
+          supervisionInspectNo: params.supervisionInspectNo ?? null,
+          supplementNote: params.supplementNote ?? null,
           siteLocationDesc: params.siteLocationDesc,
+        }
+        const qItem = queueStore.enqueue({
+          projectId: this.selectedProjectId,
+          userId,
+          taskId: null,
+          nodeCode: 'T-00',
+          processName: params.coreRiskBrief,
+          sitePart: params.siteLocationDesc,
+          mediaType: draft.mediaType,
+          filePath: draft.tempFilePath,
+          fileName: draft.title,
+          fileSizeBytes: draft.sizeBytes,
+          draftMeta,
+          status: 'uploading',
         })
-        const draft = await EvidenceMediaAPI.createDraft(draftPayload)
-        const sealed = await EvidenceMediaAPI.seal(draft.id)
-        queueStore.updateItem(qItem.id, { status: 'completed', sessionId: uploaded.sessionId, percent: 100 })
-        await this.refreshCurrentProject()
-        return adaptMediaOut(sealed)
+        try {
+          const uploaded = await uploadEvidenceFile({
+            projectId: this.selectedProjectId,
+            filePath: draft.tempFilePath,
+            fileSize: draft.sizeBytes,
+            onProgress: (progress) => {
+              queueStore.updateItem(qItem.id, {
+                receivedChunks: progress.received,
+                totalChunks: progress.total,
+                percent: progress.percent,
+              })
+            },
+          })
+          queueStore.updateItem(qItem.id, { sessionId: uploaded.sessionId, percent: 100 })
+          const draftPayload = buildNonListMediaDraftPayload({
+            sessionId: uploaded.sessionId,
+            subdirKey: params.subdirKey,
+            stageCode: params.stageCode,
+            mediaType: draft.mediaType,
+            shotAt: draft.capturedAtIso,
+            clientClock: toCnIsoNow(),
+            relatedDocNos: params.relatedDocNos,
+            coreRiskBrief: params.coreRiskBrief,
+            mediaGuid,
+            supervisionInspectNo: params.supervisionInspectNo,
+            supplementNote: params.supplementNote,
+            siteLocationDesc: params.siteLocationDesc,
+          })
+          const created = await EvidenceMediaAPI.createDraft(draftPayload)
+          queueStore.updateItem(qItem.id, { createdDraftId: created.id })
+          const sealed = await EvidenceMediaAPI.seal(created.id)
+          draft.sealedMediaId = sealed.id
+          queueStore.updateItem(qItem.id, { status: 'completed', sessionId: uploaded.sessionId, percent: 100 })
+          results.push(adaptMediaOut(sealed))
+        }
+        catch (err) {
+          const message = err instanceof Error ? err.message : '专项取证上传失败'
+          queueStore.updateItem(qItem.id, { status: 'failed', errorReason: message })
+          if (isFrozenError(err))
+            this.enterpriseFrozen = true
+          throw err
+        }
       }
-      catch (err) {
-        const message = err instanceof Error ? err.message : '专项取证上传失败'
-        queueStore.updateItem(qItem.id, { status: 'failed', errorReason: message })
-        if (isFrozenError(err))
-          this.enterpriseFrozen = true
-        throw err
-      }
+      await this.refreshCurrentProject()
+      return results
     },
 
     async addDirectorReview(nodeId: number, content: string) {

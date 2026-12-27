@@ -17,7 +17,9 @@ const statusMeta = computed(() => {
     case 'uploading':
       return { label: '分片上传中', type: 'primary' as const }
     case 'completed':
-      return { label: '已完成上传', type: 'success' as const }
+      return { label: '已固化完成', type: 'success' as const }
+    case 'uploaded_pending_seal':
+      return { label: '分片已传待固化', type: 'warning' as const }
     case 'failed':
       return { label: '中断待续传', type: 'danger' as const }
     case 'paused':

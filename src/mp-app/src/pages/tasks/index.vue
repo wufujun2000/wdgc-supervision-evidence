@@ -130,8 +130,13 @@ function handleVoidTask(task: AdaptedNodeTask) {
     success: async (res) => {
       if (!res.confirm)
         return
-      await sessionStore.voidBlankTask(task.id, task.lock_version)
-      uni.showToast({ title: '已作废空白任务', icon: 'success' })
+      try {
+        await sessionStore.voidBlankTask(task.id, task.lock_version)
+        uni.showToast({ title: '已作废空白任务', icon: 'success' })
+      }
+      catch (err) {
+        uni.showToast({ title: err instanceof Error ? err.message : '作废失败，请重试', icon: 'none' })
+      }
     },
   })
 }

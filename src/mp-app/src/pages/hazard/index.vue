@@ -70,6 +70,7 @@ async function handleAppendMedia(payload: {
   drafts: LocalDraftMedia[]
   rectifyUiTag: '_QZ' | '_GZ' | '_HW'
   relatedDocNos?: string
+  onSuccess?: () => void
 }) {
   if (!task.value)
     return
@@ -81,6 +82,7 @@ async function handleAppendMedia(payload: {
       rectifyUiTag: payload.rectifyUiTag,
       relatedDocNos: payload.relatedDocNos,
     })
+    payload.onSuccess?.()
     uni.showToast({ title: '已上传并永久固化', icon: 'success' })
   }
   catch (err) {
