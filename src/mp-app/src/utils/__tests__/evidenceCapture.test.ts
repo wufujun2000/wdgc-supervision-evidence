@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { captureVideoFromCamera } from '@/utils/evidenceCapture'
+import { capturePhotoFromCamera, captureVideoFromCamera } from '@/utils/evidenceCapture'
 
 interface ChooseMediaMockOptions {
   sourceType: string[]
-  maxDuration: number
-  success: (result: { tempFiles: Array<{ tempFilePath: string, size: number, duration: number }> }) => void
+  maxDuration?: number
+  success: (result: { tempFiles: Array<{ tempFilePath: string, size: number, duration?: number }> }) => void
 }
 
 interface CompressVideoMockOptions {
@@ -15,6 +15,59 @@ interface CompressVideoMockOptions {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+describe('capturePhotoFromCamera', () => {
+  it('微信运行态照片采集统一调用 stat 校准真实字节数', async () => {
+    const chooseMedia = vi.fn((options: ChooseMediaMockOptions) => {
+      options.success({ tempFiles: [{ tempFilePath: 'wxfile://tmp/p1.JPG', size: 100 }] })
+    })
+    const stat = vi.fn((options: { success: (res: { stats: { size: number } }) => void }) => {
+      options.success({ stats: { size: 123456 } })
+    })
+    vi.stubGlobal('uni', { chooseMedia })
+    vi.stubGlobal('wx', { getFileSystemManager: () => ({ stat }) })
+
+    const items = await capturePhotoFromCamera(1)
+
+    expect(chooseMedia).toHaveBeenCalledWith(expect.objectContaining({ sourceType: ['camera'] }))
+    expect(stat).toHaveBeenCalledOnce()
+    expect(items).toEqual([{ tempFilePath: 'wxfile://tmp/p1.JPG', size: 123456 }])
+  })
+
+  it('stat 校准后超过 10MB 上限的照片直接拒绝', async () => {
+    const chooseMedia = vi.fn((options: ChooseMediaMockOptions) => {
+      options.success({ tempFiles: [{ tempFilePath: 'wxfile://tmp/big.JPG', size: 100 }] })
+    })
+    const stat = vi.fn((options: { success: (res: { stats: { size: number } }) => void }) => {
+      options.success({ stats: { size: 11 * 1024 * 1024 } })
+    })
+    vi.stubGlobal('uni', { chooseMedia })
+    vi.stubGlobal('wx', { getFileSystemManager: () => ({ stat }) })
+
+    await expect(capturePhotoFromCamera(1)).rejects.toThrow('10MB')
+  })
+
+  it.each(['fail', 'invalid'])('照片 stat %s 分支返回泛化证据文件报错', async (mode) => {
+    const chooseMedia = vi.fn((options: ChooseMediaMockOptions) => {
+      options.success({ tempFiles: [{ tempFilePath: 'wxfile://tmp/p2.JPG', size: 100 }] })
+    })
+    const stat = vi.fn((options: {
+      success: (res: { stats: { size: number } }) => void
+      fail: (err: { errMsg: string }) => void
+    }) => {
+      if (mode === 'fail')
+        options.fail({ errMsg: 'stat:fail' })
+      else
+        options.success({ stats: { size: 0 } })
+    })
+    vi.stubGlobal('uni', { chooseMedia })
+    vi.stubGlobal('wx', { getFileSystemManager: () => ({ stat }) })
+
+    await expect(capturePhotoFromCamera(1)).rejects.toThrow(
+      mode === 'fail' ? '读取证据文件实际大小失败' : '有效的证据文件字节数',
+    )
+  })
 })
 
 describe('captureVideoFromCamera', () => {
@@ -47,9 +100,9 @@ describe('captureVideoFromCamera', () => {
     })
   })
 
-  it('小文件强制模式也优先调用微信原生压缩', async () => {
-    const originalSize = 2 * 1024 * 1024
-    const compressedSize = 512 * 1024
+  it('视频超过 5MB 时优先调用微信原生压缩并用 stat 校准字节数', async () => {
+    const originalSize = 6 * 1024 * 1024
+    const compressedSize = 2 * 1024 * 1024
     const chooseMedia = vi.fn((options: ChooseMediaMockOptions) => {
       options.success({ tempFiles: [{ tempFilePath: 'raw.mp4', size: originalSize, duration: 30 }] })
     })
@@ -66,7 +119,7 @@ describe('captureVideoFromCamera', () => {
       getFileSystemManager: () => ({ stat }),
     })
 
-    const result = await captureVideoFromCamera({ maxDurationSec: 30, forceCompress: true })
+    const result = await captureVideoFromCamera({ maxDurationSec: 30 })
 
     expect(wxCompressVideo).toHaveBeenCalledOnce()
     expect(uniCompressVideo).not.toHaveBeenCalled()
@@ -80,8 +133,8 @@ describe('captureVideoFromCamera', () => {
   })
 
   it.each(['fail', 'invalid'])('stat %s 分支拒绝采集，不使用近似尺寸继续上传', async (mode) => {
-    const originalSize = 2 * 1024 * 1024
-    const compressedSize = 512 * 1024
+    const originalSize = 6 * 1024 * 1024
+    const compressedSize = 2 * 1024 * 1024
     const chooseMedia = vi.fn((options: ChooseMediaMockOptions) => {
       options.success({ tempFiles: [{ tempFilePath: 'raw.mp4', size: originalSize, duration: 30 }] })
     })
@@ -103,8 +156,8 @@ describe('captureVideoFromCamera', () => {
       getFileSystemManager: () => ({ stat }),
     })
 
-    await expect(captureVideoFromCamera({ maxDurationSec: 30, forceCompress: true })).rejects.toThrow(
-      mode === 'fail' ? '读取视频实际大小失败' : '有效的视频字节数',
+    await expect(captureVideoFromCamera({ maxDurationSec: 30 })).rejects.toThrow(
+      mode === 'fail' ? '读取证据文件实际大小失败' : '有效的证据文件字节数',
     )
   })
 

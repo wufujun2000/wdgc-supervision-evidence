@@ -81,17 +81,13 @@
     "@vueuse/shared": "11.0.3",
     "@wot-ui/router": "^1.1.2",
     "@wot-ui/ui": "^2.2.0",
-    "@wot-ui/unocss-preset": "0.0.1-beta.4",
     "alova": "^3.5.1",
-    "echarts": "^6.0.0",
+    "js-sha256": "^0.11.0",
     "pinia": "^2.3.1",
     "tslib": "2.3.0",
-    "uni-echarts": "^2.2.5",
     "vue": "~3.4.38",
     "vue-demi": "0.14.10",
-    "vue-i18n": "9.14.5",
-    "zrender": "6.1.0",
-    "js-sha256": "^0.11.0"
+    "vue-i18n": "9.14.5"
   },
   "devDependencies": {
     "@alova/wormhole": "^1.5.0",
@@ -110,7 +106,6 @@
     "@uni-helper/plugin-uni": "^0.1.0",
     "@uni-helper/uni-env": "^0.2.0",
     "@uni-helper/uni-types": "^1.1.0",
-    "@uni-helper/unocss-preset-uni": "^0.2.11",
     "@uni-helper/vite-plugin-uni-components": "^0.3.2",
     "@uni-helper/vite-plugin-uni-layouts": "^0.1.11",
     "@uni-helper/vite-plugin-uni-manifest": "^0.2.12",
@@ -118,7 +113,6 @@
     "@uni-helper/volar-service-uni-pages": "^0.3.24",
     "@uni-ku/bundle-optimizer": "^2.1.0",
     "@uni-ku/root": "^1.4.1",
-    "@unocss/eslint-config": "^66.5.6",
     "@vue/runtime-core": "^3.4.38",
     "@vue/tsconfig": "^0.5.1",
     "commitizen": "^4.3.1",
@@ -130,11 +124,10 @@
     "miniprogram-api-typings": "^3.12.3",
     "sass": "^1.99.0",
     "typescript": "~5.5.4",
-    "unocss": "66.0.0",
     "unplugin-auto-import": "^0.18.2",
     "vite": "^5.2.8",
-    "vue-tsc": "^2.0.29",
-    "vitest": "^2.1.9"
+    "vitest": "^2.1.9",
+    "vue-tsc": "^2.0.29"
   },
   "pnpm": {
     "overrides": {

@@ -367,8 +367,7 @@
     "shareTitle": "FastapiAdmin Workbench - Notices / Tickets / AI",
     "businessCenter": "Business Center",
     "devTools": "Developer Tools",
-    "evidencePoc": "On-device Evidence PoC",
-    "nameFallback": "FastapiAdmin",
+    "nameFallback": "WDGC Supervision",
     "roleFallback": "Super Admin",
     "searchPlaceholder": "Search modules",
     "emptyTip": "No matching module, try another keyword"

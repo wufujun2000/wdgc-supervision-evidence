@@ -4,7 +4,6 @@ packages: []
 # pnpm 11.5+ 的 build 白名单（map 形式，取代旧 onlyBuiltDependencies 数组）
 allowBuilds:
   '@parcel/watcher': true
-  '@uni-helper/unocss-preset-uni': true
   core-js: true
   core-js-pure: true
   esbuild: true

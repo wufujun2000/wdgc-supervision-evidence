@@ -1,723 +1,243 @@
-<script lang="ts" setup>
-import type { FormSchema } from '@wot-ui/ui/components/wd-form/types'
-import type { CaptchaInfo, LoginFormData } from '@/api/module_system/auth'
-import type { ApiError } from '@/http/types'
-import { onLoad } from '@dcloudio/uni-app'
-import { computed, reactive, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
-import AuthAPI from '@/api/module_system/auth'
-import { useI18nNavTitle } from '@/composables/useI18nNavTitle'
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import LoginAuthModal from '@/components/common/LoginAuthModal.vue'
+import LoginBrandHeader from '@/components/common/LoginBrandHeader.vue'
+import LoginFormCard from '@/components/common/LoginFormCard.vue'
+import LoginProjectSelector from '@/components/common/LoginProjectSelector.vue'
+import MpNavBar from '@/components/common/MpNavBar.vue'
+import ScopeGuardCard from '@/components/common/ScopeGuardCard.vue'
+import ChangePasswordPopup from '@/components/profile/ChangePasswordPopup.vue'
 import { useWxLogin } from '@/composables/useWxLogin'
-import { REMEMBER_ME_KEY } from '@/constants'
-import { useConfigStore } from '@/store/configStore'
+import { useMpSessionStore } from '@/store/mpSessionStore'
 import { useUserStore } from '@/store/userStore'
-import { Storage } from '@/utils/storage'
 
-definePage({ name: 'login', style: { navigationBarTitleText: '登录' } })
-useI18nNavTitle('login.navTitle')
-
-const { t } = useI18n()
-const loginFormRef = ref()
-const sliderCaptchaRef = ref<{ reset?: () => void }>()
-const loading = ref(false)
-const userStore = useUserStore()
-const configStore = useConfigStore()
-const { wxLogin, wxPhoneLogin, wxBindAndLogin, wxPasswordLogin } = useWxLogin()
-const redirect = ref('/pages/index/index')
-
-/** 规范化 BASE_URL（保证以 / 结尾），用于拼接静态资源路径：H5 下避免 base '/app' 拼出 /appstatic/xxx */
-const BASE_PATH = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`
-
-/** 品牌区参数（来自后端系统参数，带默认值兜底；web 端消费方式：configData?.[key]?.config_value） */
-// 官方默认 Logo 统一使用内置新品牌标识；管理员自定义上传的 Logo 仍优先
-const OFFICIAL_LOGO_HOST = 'service.fastapiadmin.com'
-const brandLogo = computed(() => {
-  const custom = configStore.configData?.logo_url?.config_value?.trim()
-  if (!custom || custom.includes(OFFICIAL_LOGO_HOST))
-    return `${BASE_PATH}static/logo.png`
-  return custom
-})
-const brandTitle = computed(() => {
-  const raw = configStore.configData?.sys_name?.config_value?.trim()
-  if (!raw)
-    return 'FastapiAdmin'
-  return /^fastapiadmin\s*系统$/i.test(raw) ? 'FastapiAdmin' : raw
-})
-const brandSubtitle = computed(() => configStore.configData?.login_title?.config_value?.trim() || t('login.brandSubtitle'))
-
-/** 表单验证 schema — 用户名/密码字段级错误提示（wot-ui 函数式校验） */
-const loginSchema: FormSchema = {
-  validate: (model) => {
-    const errors: Array<{ path: Array<string | number>, message: string }> = []
-    const username = String(model.username ?? '')
-    const password = String(model.password ?? '')
-    if (!username)
-      errors.push({ path: ['username'], message: t('common.form.usernameRequired') })
-    else if (username.length < 3 || username.length > 20)
-      errors.push({ path: ['username'], message: t('login.usernameLength') })
-    if (!password)
-      errors.push({ path: ['password'], message: t('common.form.passwordRequired') })
-    else if (password.length < 6 || password.length > 32)
-      errors.push({ path: ['password'], message: '密码长度需为 6~32 位' })
-    return errors
+definePage({
+  name: 'login',
+  type: 'home',
+  style: {
+    navigationBarTitleText: '危大工程监理履职',
+    navigationStyle: 'custom',
   },
-}
-
-const loginFormData = reactive<LoginFormData>({
-  username: '',
-  password: '',
-  captcha: '',
-  captcha_key: '',
-  remember: true,
-  login_type: '移动端',
 })
 
-const captchaState = reactive<CaptchaInfo>({
-  enable: false,
-  key: '',
-  img_base: '',
-  piece_base: '',
-  piece_y: 0,
-  piece_width: 55,
-  piece_height: 48,
-  bg_width: 320,
-  bg_height: 160,
-})
+const userStore = useUserStore()
+const sessionStore = useMpSessionStore()
+const { wxLogin, wxPhoneLogin, wxBindAndLogin, wxPasswordLogin } = useWxLogin()
 
-/** 滑块验证是否已通过（后端返回 verified=true 后置位） */
-const sliderPassed = ref(false)
+let isWeixinRuntime = false
+// #ifdef MP-WEIXIN
+isWeixinRuntime = true
+// #endif
 
-/** 从本地存储恢复记住的用户名（仅用户名，不存储密码） */
-function restoreRememberedUser() {
-  const remembered = Storage.get<{ username: string, remember: boolean }>(REMEMBER_ME_KEY)
-  if (remembered) {
-    loginFormData.username = remembered.username || ''
-    loginFormData.remember = remembered.remember ?? true
-  }
-}
+const loading = ref(false)
+const showBindModal = ref(false)
+const bindHint = ref('')
+const showForcedPwd = ref(false)
+const frozenTip = ref(false)
 
-async function getLoginCaptcha() {
-  try {
-    const result = await AuthAPI.getCaptcha()
-    if (result && typeof result === 'object') {
-      captchaState.enable = Boolean(result.enable)
-      captchaState.key = result.key || ''
-      captchaState.img_base = result.img_base || ''
-      captchaState.piece_base = result.piece_base || ''
-      captchaState.piece_y = result.piece_y ?? 0
-      captchaState.piece_width = result.piece_width ?? 55
-      captchaState.piece_height = result.piece_height ?? 48
-      captchaState.bg_width = result.bg_width ?? 320
-      captchaState.bg_height = result.bg_height ?? 160
-      sliderPassed.value = false
-      if (captchaState.enable) {
-        loginFormData.captcha_key = captchaState.key
-        // 重置滑块到初始状态
-        resetSliderCaptcha()
-      }
-    }
-    else {
-      captchaState.enable = false
-    }
-  }
-  catch (e) {
-    console.error('验证码获取失败', e)
-    captchaState.enable = false
-  }
-}
+const isLoggedIn = computed(() => userStore.isLoggedIn())
+const mustChangePwd = computed(() => Boolean(userStore.userInfo?.pwd_must_change))
 
-/**
- * wd-slide-verify 拖动到终点触发 success — 调用后端 slider_complete 接口标记验证完成
- * 后端仅标记 captcha_key 状态为 verified，不校验 x 坐标
- */
-async function handleSliderSuccess(position: number) {
-  if (!captchaState.key) {
-    uni.showToast({ title: t('login.captchaExpired'), icon: 'none' })
-    sliderCaptchaRef.value?.reset?.()
-    return
-  }
-
-  try {
-    const result = await AuthAPI.completeSliderCaptcha({
-      captcha_key: captchaState.key,
-      position,
-    })
-    if (result?.verified) {
-      sliderPassed.value = true
-      loginFormData.captcha = 'verified' // 占位值，后端只校验 captcha_key 状态
-    }
-    else {
-      uni.showToast({ title: t('login.sliderFailed'), icon: 'none' })
-      sliderCaptchaRef.value?.reset?.()
-    }
-  }
-  catch (e) {
-    console.error('滑块验证失败', e)
-    uni.showToast({ title: t('login.sliderFailed'), icon: 'none' })
-    sliderCaptchaRef.value?.reset?.()
-    void getLoginCaptcha()
-  }
-}
-
-/** 重置滑块验证状态并清空占位验证值（验证码刷新 / 拖动未到终点触发 fail 时） */
-function resetSliderCaptcha() {
-  sliderPassed.value = false
-  loginFormData.captcha = ''
-  sliderCaptchaRef.value?.reset?.()
-}
-
-onLoad((options) => {
-  const from = options?.redirect ? decodeURIComponent(options.redirect) : ''
-  // 安全验证：仅允许本地页面路径，防止开放重定向攻击
-  if (from && from !== '/pages/login/index' && from.startsWith('/pages/')) {
-    redirect.value = from
-  }
-  restoreRememberedUser()
-  // #ifndef MP-WEIXIN
-  getLoginCaptcha()
-  // #endif
-  // 拉取系统参数（品牌区 logo/标题/副标题），幂等 + 本地持久化缓存
-  configStore.getConfig()
-})
-
-/** 登录提交 — 防抖 + 字段验证 + 滑块校验 + 错误提示 + 记住密码 */
-async function handleSubmit() {
-  if (loading.value)
-    return
-
-  // 滑块验证前置校验
-  if (captchaState.enable && !sliderPassed.value) {
-    uni.showToast({ title: t('login.sliderRequired'), icon: 'none' })
-    return
-  }
-
-  loading.value = true
-  try {
-    const { valid } = await loginFormRef.value.validate()
-    if (!valid) {
-      loading.value = false
+onLoad(async (query) => {
+  if (query?.reason === 'frozen')
+    frozenTip.value = true
+  if (userStore.isLoggedIn()) {
+    if (userStore.userInfo?.pwd_must_change) {
+      showForcedPwd.value = true
       return
     }
+    try {
+      await sessionStore.loadProjects()
+    }
+    catch {
+      // 由 alova 拦截器统一提示
+    }
+  }
+})
+
+async function afterAuthenticated() {
+  frozenTip.value = false
+  if (userStore.userInfo?.pwd_must_change) {
+    showForcedPwd.value = true
+    return
+  }
+  if (sessionStore.isPlatformRole)
+    return
+  const projects = await sessionStore.loadProjects()
+  if (projects.length === 1) {
+    await sessionStore.selectProject(projects[0].id)
+    uni.reLaunch({ url: '/pages/home/index' })
+  }
+}
+
+async function handlePasswordLogin(payload: { username: string, password: string }) {
+  loading.value = true
+  try {
     // #ifdef MP-WEIXIN
-    await wxPasswordLogin(loginFormData.username, loginFormData.password)
+    await wxPasswordLogin(payload.username, payload.password)
     // #endif
     // #ifndef MP-WEIXIN
-    await userStore.login(loginFormData)
+    await userStore.login({ username: payload.username, password: payload.password })
     // #endif
-    // 登录成功后处理记住密码：仅存储用户名，不存储密码
-    if (loginFormData.remember) {
-      Storage.set(REMEMBER_ME_KEY, { username: loginFormData.username, remember: true })
-    }
-    else {
-      Storage.remove(REMEMBER_ME_KEY)
-    }
-    uni.reLaunch({ url: redirect.value })
+    await afterAuthenticated()
   }
-  catch (error) {
-    const apiErr = error as ApiError | undefined
-    if (!apiErr?.__toasted)
-      uni.showToast({ title: apiErr?.message || t('login.loginFailed'), icon: 'none', duration: 2500 })
-    // 登录失败后自动刷新验证码并重置滑块
-    if (captchaState.enable)
-      getLoginCaptcha()
+  catch (err) {
+    const code = (err as { error_code?: string | null })?.error_code
+    if (code === 'ENTERPRISE_FROZEN')
+      frozenTip.value = true
   }
   finally {
     loading.value = false
   }
 }
 
-// #ifdef MP-WEIXIN
-const showWxBindDialog = ref(false)
-const wxBindSubmitting = ref(false)
-const wxBindForm = reactive({
-  account: '',
-  password: '',
-})
-
-async function handleWxQuickLogin() {
-  if (loading.value)
-    return
+async function handleWxOneClick() {
   loading.value = true
   try {
     await wxLogin()
-    uni.reLaunch({ url: redirect.value })
+    await afterAuthenticated()
   }
-  catch (error) {
-    const apiErr = error as ApiError | undefined
-    if (apiErr?.error_code === 'WX_OPENID_UNBOUND') {
-      wxBindForm.account = loginFormData.username || ''
-      wxBindForm.password = ''
-      showWxBindDialog.value = true
-      return
+  catch (err) {
+    const code = (err as { error_code?: string | null })?.error_code
+    if (code === 'WX_OPENID_UNBOUND') {
+      bindHint.value = '当前微信尚未绑定账号，请使用企业开通的账号密码核验后完成绑定。'
+      showBindModal.value = true
     }
-    if (!apiErr?.__toasted)
-      uni.showToast({ title: apiErr?.message || t('login.loginFailed'), icon: 'none', duration: 2500 })
   }
   finally {
     loading.value = false
   }
 }
 
-async function handleWxPhoneLogin(e: { detail?: { errMsg?: string, code?: string } }) {
-  if (loading.value || e?.detail?.errMsg !== 'getPhoneNumber:ok' || !e.detail.code)
-    return
+async function handleWxPhone(phoneCode: string) {
   loading.value = true
   try {
-    await wxPhoneLogin(e.detail.code)
-    uni.reLaunch({ url: redirect.value })
+    await wxPhoneLogin(phoneCode)
+    await afterAuthenticated()
   }
-  catch (error) {
-    const apiErr = error as ApiError | undefined
-    if (apiErr?.error_code === 'WX_OPENID_UNBOUND') {
-      showWxBindDialog.value = true
-      return
+  catch (err) {
+    const code = (err as { error_code?: string | null })?.error_code
+    if (code === 'WX_OPENID_UNBOUND') {
+      bindHint.value = '当前微信尚未绑定账号，请先完成账密核验绑定后再使用快捷登录。'
+      showBindModal.value = true
     }
-    if (!apiErr?.__toasted)
-      uni.showToast({ title: apiErr?.message || t('login.loginFailed'), icon: 'none', duration: 2500 })
   }
   finally {
     loading.value = false
   }
 }
 
-async function handleSubmitWxBind() {
-  const account = wxBindForm.account.trim()
-  if (!account || !wxBindForm.password) {
-    uni.showToast({ title: '请输入登录账号/手机号与密码', icon: 'none' })
-    return
-  }
-  wxBindSubmitting.value = true
+async function handleBindSubmit(payload: { username: string, password: string }) {
+  loading.value = true
   try {
-    await wxBindAndLogin(account, wxBindForm.password)
-    showWxBindDialog.value = false
-    uni.reLaunch({ url: redirect.value })
-  }
-  catch (error) {
-    const apiErr = error as ApiError | undefined
-    if (!apiErr?.__toasted)
-      uni.showToast({ title: apiErr?.message || '绑定失败', icon: 'none' })
+    await wxBindAndLogin(payload.username, payload.password)
+    showBindModal.value = false
+    await afterAuthenticated()
   }
   finally {
-    wxBindSubmitting.value = false
+    loading.value = false
   }
 }
-// #endif
+
+async function handleSelectProject(projectId: number) {
+  loading.value = true
+  try {
+    await sessionStore.selectProject(projectId)
+    uni.reLaunch({ url: '/pages/home/index' })
+  }
+  finally {
+    loading.value = false
+  }
+}
+
+async function handleLogout() {
+  await userStore.logout()
+}
+
+async function handleForcedPwdSuccess() {
+  await userStore.logout()
+}
 </script>
 
 <template>
   <view class="login-page">
-    <!-- Brand area -->
-    <view class="login-brand">
-      <image class="brand-logo" :src="brandLogo" mode="aspectFit" />
-      <text class="brand-title">
-        {{ brandTitle }}
-      </text>
-      <wd-text class="brand-subtitle" :text="brandSubtitle" />
-    </view>
+    <MpNavBar title="危大工程监理履职" :dark="false" />
+    <view class="login-body">
+      <LoginBrandHeader />
 
-    <!-- Form card -->
-    <view class="login-card">
-      <text class="login-card__title">
-        {{ t('login.cardTitle') }}
-      </text>
-
-      <wd-form ref="loginFormRef" :model="loginFormData" :schema="loginSchema">
-        <!-- Username — wot 原生 wd-input，前缀图标走 prefix-icon 属性 -->
-        <wd-form-item prop="username" custom-style="margin-bottom: 14rpx; padding-left: 0; padding-right: 0;">
-          <wd-input
-            v-model="loginFormData.username"
-            :placeholder="t('common.form.usernamePlaceholder')"
-            clearable
-            confirm-type="next"
-            :compact="false"
-            prefix-icon="user"
-            @confirm="handleSubmit"
-          />
-        </wd-form-item>
-
-        <!-- Password — show-password 自动启用密码可见性切换 -->
-        <wd-form-item prop="password" custom-style="margin-bottom: 14rpx; padding-left: 0; padding-right: 0;">
-          <wd-input
-            v-model="loginFormData.password"
-            :placeholder="t('common.form.passwordPlaceholder')"
-            clearable
-            show-password
-            confirm-type="go"
-            :compact="false"
-            prefix-icon="lock"
-            @confirm="handleSubmit"
-          />
-        </wd-form-item>
-
-        <!-- Slider Captcha — wd-slide-verify 滑块拖动验证（条件显示） -->
-        <wd-form-item v-if="captchaState.enable" custom-style="margin-bottom: 14rpx; padding-left: 0; padding-right: 0;">
-          <FaPuzzleCaptcha
-            ref="sliderCaptchaRef"
-            :bg-image="captchaState.img_base"
-            :piece-image="captchaState.piece_base"
-            :piece-y="captchaState.piece_y"
-            :piece-width="captchaState.piece_width"
-            :piece-height="captchaState.piece_height"
-            :bg-width="captchaState.bg_width"
-            :bg-height="captchaState.bg_height"
-            :passed="sliderPassed"
-            :loading="loading"
-            :text="t('login.puzzleText')"
-            :success-text="t('login.sliderSuccessText')"
-            @verify="handleSliderSuccess"
-            @refresh="getLoginCaptcha"
-          />
-        </wd-form-item>
-
-        <!-- 记住密码（一期停用自助找回与公网注册，账号开通与重置联系管理员） -->
-        <view class="login-options">
-          <wd-checkbox v-model="loginFormData.remember" size="18px">
-            {{ t('login.remember') }}
-          </wd-checkbox>
-        </view>
-
-        <!-- Submit -->
-        <wd-button
-          class="login-submit"
-          type="primary"
-          :loading="loading"
-          block
-          @click="handleSubmit"
-        >
-          {{ loading ? t('login.submitting') : t('login.submit') }}
-        </wd-button>
-
-        <!-- #ifdef MP-WEIXIN -->
-        <view class="wx-login-section mt-3 flex flex-col gap-2">
-          <wd-button
-            type="success"
-            plain
-            block
-            :loading="loading"
-            @click="handleWxQuickLogin"
-          >
-            微信快捷登录（已绑定账号）
-          </wd-button>
-          <wd-button
-            plain
-            block
-            open-type="getPhoneNumber"
-            :loading="loading"
-            @getphonenumber="handleWxPhoneLogin"
-          >
-            微信手机号快速登录
-          </wd-button>
-        </view>
-        <!-- #endif -->
-      </wd-form>
-    </view>
-
-    <!-- #ifdef MP-WEIXIN -->
-    <wd-popup
-      v-model="showWxBindDialog"
-      position="bottom"
-      round
-      :z-index="1100"
-      custom-style="padding-bottom: env(safe-area-inset-bottom);"
-    >
-      <view class="px-4 pb-5 pt-4">
-        <view class="mb-2 text-center text-4 font-bold">
-          首次微信登录需绑定账号
-        </view>
-        <view class="mb-4 text-center text-3 text-gray-500">
-          请输入企业分配的账号或手机号及登录密码完成身份核验与微信绑定（高权限管理账号仅限账号密码登录）
-        </view>
-        <wd-input
-          v-model="wxBindForm.account"
-          label="账号/手机"
-          clearable
-          placeholder="请输入账号或手机号"
-        />
-        <view class="h-3" />
-        <wd-input
-          v-model="wxBindForm.password"
-          label="登录密码"
-          show-password
-          clearable
-          placeholder="请输入登录密码"
-        />
-        <view class="mt-4">
-          <wd-button type="primary" round block :loading="wxBindSubmitting" @click="handleSubmitWxBind">
-            绑定并登录
-          </wd-button>
-        </view>
+      <view v-if="frozenTip" class="frozen-banner">
+        <text>当前所属企业已被冻结，已拦截新写入请求；如需查阅历史记录请核验账号状态或联系平台支持。</text>
       </view>
-    </wd-popup>
-    <!-- #endif -->
+
+      <ScopeGuardCard
+        v-if="isLoggedIn && sessionStore.isPlatformRole"
+        mode="platform_isolated"
+        title="平台管理账号端型隔离"
+        desc="微信小程序端仅面向监理企业与项目现场人员。平台超管/系统管理员请使用电脑端管理平台。"
+        action-text="退出当前账号"
+        @action="handleLogout"
+      />
+
+      <LoginProjectSelector
+        v-else-if="isLoggedIn && !mustChangePwd"
+        :projects="sessionStore.projects"
+        :selected-id="sessionStore.selectedProjectId"
+        :loading="loading"
+        @select="handleSelectProject"
+        @logout="handleLogout"
+      />
+
+      <LoginFormCard
+        v-else
+        :loading="loading"
+        :is-weixin-runtime="isWeixinRuntime"
+        @password-login="handlePasswordLogin"
+        @wx-one-click-login="handleWxOneClick"
+        @wx-phone-login="handleWxPhone"
+        @open-bind-modal="showBindModal = true"
+      />
+    </view>
+
+    <LoginAuthModal
+      v-model:show="showBindModal"
+      :loading="loading"
+      :hint="bindHint"
+      @submit="handleBindSubmit"
+    />
+
+    <ChangePasswordPopup
+      v-model:show="showForcedPwd"
+      forced
+      :mobile="userStore.userInfo?.mobile"
+      @success="handleForcedPwdSuccess"
+    />
   </view>
 </template>
 
 <style lang="scss" scoped>
+@use '../../styles/tokens.scss' as *;
+
 .login-page {
+  min-height: 100vh;
+  background: $bg-login-gradient;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  /* H5 下 100vh 包含导航栏，使用uni-app的可用视口高度变量避免溢出 */
-  /* #ifdef H5 */
-  height: calc(100vh - 44px);
-  /* #endif */
-  /* #ifndef H5 */
-  height: 100vh;
-  /* #endif */
-  padding: 40rpx 64rpx 0;
-  padding-bottom: calc(32rpx + env(safe-area-inset-bottom));
-  /* 接入全局水滴渐变（--drop-bg 由 App.vue 按主题色定义，暗色回退纯色由下方规则接管） */
-  background: var(--drop-bg, #F9F9F9);
-  overflow-x: hidden;
-  overflow-y: auto;
-  box-sizing: border-box;
 }
 
-/* 暗黑模式下整页背景变深，消除白色断层（wot 根类为 wot-theme-dark） */
-.wot-theme-dark .login-page {
-  @apply wot-bg-filled-bottom;
-}
-
-/* ===== Brand ===== */
-.login-brand {
+.login-body {
+  padding: 20rpx 28rpx calc(48rpx + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding-top: 48rpx;
-  padding-bottom: 32rpx;
-  gap: 10rpx;
-  flex-shrink: 0;
-
-  .brand-logo {
-    width: 104rpx;
-    height: 104rpx;
-  }
-
-  .brand-title {
-    font-size: var(--font-3xl, 48rpx);
-    font-weight: 700;
-    /* 亮色下使用主题色渐变文字，品牌识别度更高（background-clip 不生效时回退主题主色） */
-    background: linear-gradient(135deg, var(--fa-brand-blue, #4F6BFF) 0%, var(--fa-brand-violet, #6D5BFF) 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    color: var(--wot-primary-6, #1C64FD);
-
-    /* 暗黑模式下使用纯白，提升品牌标题醒目度 */
-    .wot-theme-dark & {
-      background: none;
-      -webkit-background-clip: initial;
-      background-clip: initial;
-      -webkit-text-fill-color: initial;
-      color: #FFFFFF;
-    }
-  }
-
-  .brand-subtitle {
-    font-size: var(--font-md, 28rpx);
-    @apply wot-text-text-auxiliary;
-
-    /* 暗黑下提亮到 --text-color-2，避免 #9CA3AF 在深底上偏暗 */
-    .wot-theme-dark & {
-      @apply wot-text-text-secondary;
-    }
-  }
+  gap: 22rpx;
 }
 
-/* ===== Card（不再是毛玻璃，使用纯色背景 + 与页面背景形成层级差） ===== */
-.login-card {
-  width: 100%;
-  /* 亮色下默认带主题色最浅阶，避免一片纯白；--card-bg-color 可被外部覆盖 */
-  background: var(--card-bg-color, var(--wot-bg-filled-content, #FFFFFF));
-  border-radius: var(--fa-radius-md, 24rpx);
-  padding: 32rpx;
-  /* 与 Web 卡片一致：中性描边，不跟随主题色 */
-  border: 2rpx solid var(--fa-border, #E6E8EC);
-  box-shadow: var(--shadow-md, 0 8rpx 32rpx rgba(15, 23, 42, 0.04));
-  margin-bottom: 12rpx;
-  flex-shrink: 0;
-
-  /* 暗黑模式：卡片用深色 2 级，页面背景用深色 1 级，形成细微层级差 */
-  .wot-theme-dark & {
-    @apply wot-bg-filled-content;
-    border-color: var(--border-color, #2C2C2E);
-    box-shadow: 0 8rpx 32rpx rgba(0, 0, 0, 0.2);
-  }
-
-  &__title {
-    display: block;
-    font-size: var(--font-xl, 36rpx);
-    font-weight: 600;
-    @apply wot-text-text-main;
-    margin-bottom: 18rpx;
-
-    /* 暗黑模式下使用纯白，提升卡片标题醒目度 */
-    .wot-theme-dark & {
-      color: #FFFFFF;
-    }
-  }
-}
-
-.login-submit :deep(.wd-button) {
-  border-radius: var(--fa-radius-sm, 16rpx);
-}
-
-.login-submit {
-  border-radius: var(--fa-radius-sm, 16rpx);
-}
-
-/* 输入框微调 — 圆角加大 + 主题色边框 + 轻阴影，从"方方正正"变"圆润悬浮" */
-:deep(.wd-input) {
-  border-radius: var(--fa-radius-sm, 16rpx);
-  /* 亮色下主题色浅阶边框与卡片边框呼应，白色底在淡色卡片上形成浮层 */
-  border: 2rpx solid var(--wot-primary-2, var(--wot-border-main, #EAECF0));
-  box-shadow: 0 4rpx 16rpx rgba(15, 23, 42, 0.05);
-}
-
-/* H5 聚焦态：主题色描边 + 淡色光晕（MP 端不支持 :focus-within，跳过） */
-/* #ifdef H5 */
-:deep(.wd-input:focus-within) {
-  border-color: var(--wot-primary-6, #1C64FD);
-  box-shadow: 0 0 0 4rpx var(--wot-primary-1, #F5F8FF);
-}
-/* #endif */
-
-/* cell 容器回归透明：亮色下消除输入框外围的白色方形区域，暗色下消除纯黑块，
-   让自带圆角+边框的输入框直接显示在卡片上 */
-:deep(.wd-cell) {
-  --wot-cell-bg: transparent;
-}
-
-/* 滑块验证 — 滑块按钮默认纯白（filled-oppo）在浅灰轨道上不明显；同时整个滑块行
-   默认浅灰底在淡主题色卡片上也几乎隐形，只有拖动时才变色。
-   统一改为与输入框一致的"白底 + 主题色边框 + 轻阴影"浮层语言，静态即可见 */
-:deep(.wd-slide-verify) {
-  /* 整行容器：白底替代浅灰轨道，静态可见 */
-  --wot-slide-verify-bg: #FFFFFF;
-  /* 滑块按钮：主题色描边 + 图标，白底保留 */
-  --wot-slide-verify-button-bg: #FFFFFF;
-  --wot-slide-verify-button-border-color: var(--wot-primary-6, #1C64FD);
-  --wot-slide-verify-button-color: var(--wot-primary-6, #1C64FD);
-  --wot-slide-verify-button-shadow: 0 4rpx 12rpx rgba(15, 23, 42, 0.12);
-  /* 与输入框呼应的边框 + 浮层阴影 */
-  overflow: hidden;
-  border: 2rpx solid var(--wot-primary-2, var(--wot-border-main, #EAECF0));
-  border-radius: var(--fa-radius-sm, 16rpx);
-  box-shadow: 0 4rpx 16rpx rgba(15, 23, 42, 0.05);
-}
-
-/* 成功文案默认隐藏：Wot 初始轨道宽度不为 0 时会从滑块两侧漏出 */
-:deep(.wd-slide-verify__track-text) {
-  opacity: 0;
-}
-
-:deep(.wd-slide-verify.is-success .wd-slide-verify__track-text) {
-  opacity: 1;
-}
-
-.wot-theme-dark .login-page :deep(.wd-input) {
-  /* 比卡片背景（filled-content）亮一档，输入框在暗色卡片上凸起有层次 */
-  --wot-input-bg: var(--wot-coolgrey-8, var(--wot-filled-content));
-  border-color: var(--wot-border-main, #2C2C2E);
-  box-shadow: none;
-}
-
-.wot-theme-dark .login-page :deep(.wd-slide-verify) {
-  /* 滑块行与按钮：默认纯黑（filled-oppo）/纯黑轨道在暗色下均不可见，
-     统一改亮一档底色 + 主题色描边/图标，与输入框的暗色浮层语言一致 */
-  --wot-slide-verify-bg: var(--wot-coolgrey-8, var(--wot-filled-content));
-  --wot-slide-verify-button-bg: var(--wot-coolgrey-8, var(--wot-filled-content));
-  --wot-slide-verify-button-border-color: var(--wot-primary-5, #4480FF);
-  --wot-slide-verify-button-color: var(--wot-primary-5, #4480FF);
-  --wot-slide-verify-button-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.4);
-  border-color: var(--wot-border-main, #2C2C2E);
-  box-shadow: none;
-}
-
-:deep(.wd-form-item) {
-  margin-bottom: 14rpx;
-  /* 去掉 wd-cell 自带左右内边距，使输入框/滑块与登录按钮同宽 */
-  padding-left: 0;
-  padding-right: 0;
-}
-
-/* ===== 记住密码 + 忘记密码 ===== */
-.login-options {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16rpx;
-}
-
-.forgot-link {
-  font-size: var(--font-md, 28rpx);
-}
-
-/* ===== OAuth Section ===== */
-.oauth-section {
-  width: 100%;
-  margin-top: 8rpx;
-  flex-shrink: 0;
-
-  /* 去掉宫格项默认填充背景，仅保留图标/文字与轻量点击反馈 */
-  :deep(.wd-grid-item) {
-    --wot-grid-item-bg: transparent;
-  }
-}
-
-/* ===== 微信一键登录区域 ===== */
-.wx-login-section {
-  margin-bottom: 16rpx;
-
-  :deep(.wd-button) {
-    height: 88rpx;
-    font-size: 30rpx;
-  }
-}
-
-.oauth-btn__icon {
-  width: 72rpx;
-  height: 72rpx;
-  border-radius: 36rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.oauth-btn__iconify {
-  width: 40rpx;
-  height: 40rpx;
-}
-
-.oauth-btn__label {
-  font-size: var(--font-xs, 20rpx);
-  @apply wot-text-text-auxiliary;
-}
-
-/* ===== Footer ===== */
-.login-footer {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  gap: 8rpx;
-  padding: 12rpx 0 0;
-  flex-shrink: 0;
-
-  &__text {
-    font-size: var(--font-md, 28rpx);
-    @apply wot-text-text-auxiliary;
-  }
-
-  &__link {
-    font-size: var(--font-md, 28rpx);
-  }
-}
-
-/* MP 端兼容：wd-form-item 内部 wd-cell 因 uni-app 插槽静态声明（u-s）误判 label/title 插槽被使用，
-   showLeft=true 渲染空 left 区域（flex:1 占半宽），H5 端运行时插槽判定无此问题。
-   本页 form-item 无 title/label/prefix 内容，隐藏 left 安全，保证输入框与登录按钮同宽 */
-.login-card .wd-form-item .wd-cell__left {
-  display: none;
+.frozen-banner {
+  background-color: $status-warning-bg;
+  border: 1rpx solid #f6d5a8;
+  border-radius: 12rpx;
+  padding: 16rpx 18rpx;
+  font-size: 23rpx;
+  line-height: 1.5;
+  color: #9a5700;
 }
 </style>

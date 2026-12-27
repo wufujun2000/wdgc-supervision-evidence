@@ -211,9 +211,11 @@ describe('evidenceUpload', () => {
     expect(reader.read.mock.calls.map(([, position]) => position)).toEqual([0, 4, 8, 4])
   })
 
-  it('rejects a different local file instead of continuing the persisted session', async () => {
+  it('rejects a different contentType instead of continuing the persisted session', async () => {
     const { bytes, api, storage, dependencies, options } = fixture()
     const key = persistSession(storage, options, digest(bytes), 'wxfile://tmp/replacement.JPG')
+    const saved = storage.get<Record<string, unknown>>(key)!
+    storage.set(key, { ...saved, contentType: 'video/mp4' })
 
     await expect(uploadEvidenceFile(options, dependencies)).rejects.toThrow('不能换文件继续同一会话')
     expect(api.get).not.toHaveBeenCalled()
@@ -471,6 +473,34 @@ describe('evidenceUpload', () => {
 
     await expect(uploadEvidenceFile(options, dependencies)).rejects.toThrow('ROS multipart failed')
     expect(storage.values.size).toBe(1)
+  })
+
+  it('resumes seamlessly when file moves from temp dir into offline sandbox with identical identity', async () => {
+    const { bytes, api, storage, dependencies, options } = fixture()
+    const fileSha = digest(bytes)
+    const oldTempPath = 'wxfile://tmp/photo.JPG'
+    const sandboxPath = 'wxfile://usr/offline/photo-saved.JPG'
+    persistSession(storage, { ...options, filePath: oldTempPath }, fileSha, oldTempPath)
+    api.session = sessionOf({
+      session_id: 'saved-session',
+      status: 'uploading',
+      received_chunks: [0],
+    })
+
+    const result = await uploadEvidenceFile({ ...options, filePath: sandboxPath }, dependencies)
+
+    expect(result.sessionId).toBe('saved-session')
+    expect(api.init).not.toHaveBeenCalled()
+    expect(api.get).toHaveBeenCalledWith('saved-session')
+    expect(api.uploaded.map(u => u.index)).toEqual([1, 2])
+  })
+
+  it('rejects resume when fileSize differs even if storageKey collides', async () => {
+    const { bytes, storage, dependencies, options } = fixture()
+    const fileSha = digest(bytes)
+    persistSession(storage, { ...options, fileSize: bytes.length + 1 }, fileSha)
+
+    await expect(uploadEvidenceFile(options, dependencies)).rejects.toThrow('本地证据会话与当前文件不匹配')
   })
 
   it('derives safe names and supported MIME types, rejecting other extensions', () => {

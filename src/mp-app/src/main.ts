@@ -2,7 +2,6 @@ import { createSSRApp } from 'vue'
 import App from './App.vue'
 import i18n from './locales'
 import router from './router/index.js'
-import 'uno.css'
 
 const pinia = createPinia()
 pinia.use(persistPlugin)

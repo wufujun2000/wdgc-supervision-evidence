@@ -3,12 +3,11 @@
  *
  * 硬约束：
  * 1. 严禁从手机本地相册选图/选视频上传（所有拍照/录像固定 sourceType: ['camera']）。
- * 2. 微信小程序 wx.chooseMedia / uni.chooseMedia API 单段录像官方硬上限为 60s；
- *    一期推荐建议单段 15~30s（上限锁 60s）以控制文件体积并保障弱网稳定上传。
- * 3. >5MB 阈值仅用于弱网展示提示；所有证据（包括 <=5MB）均通过 evidenceUpload
- *    调用 /api/v1/mp/evidence/multipart，客户端不直连 S3，也不走其他小文件接口。
- * 4. 上传入口：uploadCapturedEvidence(projectId, capturedFile)。当前仅支持 MP-WEIXIN；
- *    真机 readFile 分片读取与 raw ArrayBuffer 请求仍需实机验证。
+ * 2. 微信小程序 uni.chooseMedia API 单段录像官方硬上限为 60s；
+ *    一期推荐单段 15~30s（上限锁 60s）以控制体积并保障弱网稳定上传。
+ * 3. >5MB 阈值仅用于弱网展示提示；所有证据均通过 evidenceUpload
+ *    调用 /api/v1/mp/evidence/multipart，客户端不直连 S3。
+ * 4. 微信运行态照片与视频统一通过 FileSystemManager.stat 校准真实字节数。
  */
 
 import type { EvidenceUploadOptions, EvidenceUploadProgress, EvidenceUploadResult, EvidenceUploadTask } from './evidenceUpload'
@@ -23,11 +22,11 @@ export const EVIDENCE_CAPTURE_LIMITS = {
   MAX_VIDEO_DURATION_SEC: 60,
   /** 产品/现场建议单段录像时长（秒，兼顾清晰度与弱网上传） */
   RECOMMENDED_VIDEO_DURATION_SEC: 30,
-  /** 单张现场拍照建议上传体积上限（10MB） */
+  /** 单张现场拍照上传体积上限（10MB） */
   MAX_PHOTO_UPLOAD_BYTES: 10 * 1024 * 1024,
-  /** 单段视频压缩后上传硬上限（50MB，对应 Nginx 100MB 与弱网稳定性） */
+  /** 单段视频压缩后上传硬上限（50MB） */
   MAX_VIDEO_UPLOAD_BYTES: 50 * 1024 * 1024,
-  /** 启用弱网分片上传体积阈值（5MB） */
+  /** 启用弱网分片上传提示体积阈值（5MB） */
   CHUNK_UPLOAD_THRESHOLD_BYTES: 5 * 1024 * 1024,
   /** 证据固定分片大小（2MiB） */
   CHUNK_SIZE_BYTES: EVIDENCE_CHUNK_SIZE_BYTES,
@@ -40,74 +39,16 @@ export interface CapturedPhotoItem {
 
 export interface CapturedVideoResult {
   tempFilePath: string
-  /** 压缩前成片体积，用于在真机记录 compressVideo 压缩率。 */
+  /** 压缩前成片体积（字节） */
   originalSize: number
   size: number
   duration: number
   compressed: boolean
-  /** 仅用于当前页面诊断；白名单摘要不会导出该文本。 */
   compressionError?: string
   shouldChunkUpload: boolean
 }
 
-export type EvidencePocUploadState = 'idle' | 'ready' | 'uploading' | 'interrupted' | 'cancelled' | 'done'
-
-export interface EvidencePocSummaryParams {
-  capturedAt?: string
-  summaryCreatedAt: string
-  device: string
-  network: string
-  projectId: number | null
-  media?: 'photo' | 'video'
-  file?: CapturedPhotoItem | CapturedVideoResult
-  location: {
-    status: 'untested' | 'success' | 'failed'
-    accuracyMeters?: number
-  }
-  upload?: EvidenceUploadResult
-  uploadState: EvidencePocUploadState
-  progress: EvidenceUploadProgress
-}
-
-/** 仅导出实测白名单字段；原始异常、临时路径、经纬度与凭证不得进入剪贴板。 */
-export function buildEvidencePocSummary(params: EvidencePocSummaryParams) {
-  const video = params.media === 'video' && params.file && 'originalSize' in params.file
-    ? params.file
-    : undefined
-  return {
-    task: 'T-0010',
-    capturedAt: params.capturedAt ?? null,
-    summaryCreatedAt: params.summaryCreatedAt,
-    device: params.device,
-    network: params.network,
-    projectId: params.projectId,
-    media: params.media ?? null,
-    file: params.file
-      ? {
-          originalSize: video?.originalSize ?? params.file.size,
-          finalSize: params.file.size,
-          duration: video?.duration ?? null,
-          compressed: video?.compressed ?? null,
-          compressionRatio: video && video.originalSize > 0 ? video.size / video.originalSize : null,
-        }
-      : null,
-    location: {
-      status: params.location.status,
-      accuracyMeters: params.location.accuracyMeters ?? null,
-    },
-    upload: params.upload
-      ? {
-          legalHoldStatus: params.upload.legalHoldStatus,
-        }
-      : null,
-    progress: {
-      state: params.uploadState,
-      received: params.progress.received,
-      total: params.progress.total,
-      percent: params.progress.percent,
-    },
-  }
-}
+export type { EvidenceUploadProgress, EvidenceUploadResult, EvidenceUploadTask }
 
 /** 实拍结果统一走证据分片接口；5MiB 阈值只用于展示提示，不切换上传通道。 */
 export function uploadCapturedEvidence(
@@ -125,9 +66,8 @@ export function uploadCapturedEvidence(
 
 export function clampVideoDuration(durationSec?: number): number {
   const target = durationSec ?? EVIDENCE_CAPTURE_LIMITS.RECOMMENDED_VIDEO_DURATION_SEC
-  if (Number.isNaN(target)) {
+  if (Number.isNaN(target))
     return EVIDENCE_CAPTURE_LIMITS.RECOMMENDED_VIDEO_DURATION_SEC
-  }
   return Math.min(
     EVIDENCE_CAPTURE_LIMITS.MAX_VIDEO_DURATION_SEC,
     Math.max(EVIDENCE_CAPTURE_LIMITS.MIN_VIDEO_DURATION_SEC, Math.round(target)),
@@ -138,8 +78,45 @@ export function shouldUseChunkUpload(fileSizeBytes: number): boolean {
   return fileSizeBytes > EVIDENCE_CAPTURE_LIMITS.CHUNK_UPLOAD_THRESHOLD_BYTES
 }
 
+/** 微信运行态读取证据文件真实字节数（照片与视频统一复用，fail-closed 拒绝非法尺寸）。 */
+export function getWeixinFileSize(filePath: string, fallbackSize: number): Promise<number> {
+  if (typeof wx === 'undefined' || typeof wx.getFileSystemManager !== 'function')
+    return Promise.resolve(fallbackSize)
+
+  return new Promise((resolve, reject) => {
+    wx.getFileSystemManager().stat({
+      path: filePath,
+      recursive: false,
+      success: (result) => {
+        const stats = result.stats
+        if (Array.isArray(stats) || !Number.isSafeInteger(stats.size) || stats.size <= 0) {
+          reject(new Error('微信 stat 未返回有效的证据文件字节数'))
+          return
+        }
+        resolve(stats.size)
+      },
+      fail: error => reject(new Error(`读取证据文件实际大小失败：${error.errMsg || 'stat 调用失败'}`)),
+    })
+  })
+}
+
+async function normalizeCapturedPhotos(rawItems: CapturedPhotoItem[]): Promise<CapturedPhotoItem[]> {
+  const calibrated: CapturedPhotoItem[] = []
+  for (const item of rawItems) {
+    const actualSize = await getWeixinFileSize(item.tempFilePath, item.size)
+    if (actualSize > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES) {
+      throw new Error(`单张照片超过 ${EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES / 1024 / 1024}MB 上限`)
+    }
+    calibrated.push({
+      tempFilePath: item.tempFilePath,
+      size: actualSize,
+    })
+  }
+  return calibrated
+}
+
 /**
- * 现场相机拍照（仅允许 camera，严禁相册选择）。
+ * 现场相机拍照（仅允许 camera，严禁相册选择；微信运行态统一经 stat 校准真实字节数）。
  */
 export function capturePhotoFromCamera(count = 1): Promise<CapturedPhotoItem[]> {
   const safeCount = Math.min(9, Math.max(1, Math.round(count)))
@@ -157,12 +134,7 @@ export function capturePhotoFromCamera(count = 1): Promise<CapturedPhotoItem[]> 
             tempFilePath: item.tempFilePath,
             size: item.size ?? 0,
           }))
-          const oversized = items.find(i => i.size > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES)
-          if (oversized) {
-            reject(new Error(`单张照片超过 ${EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES / 1024 / 1024}MB 上限`))
-            return
-          }
-          resolve(items)
+          normalizeCapturedPhotos(items).then(resolve).catch(reject)
         },
         fail: err => reject(err),
       })
@@ -180,36 +152,9 @@ export function capturePhotoFromCamera(count = 1): Promise<CapturedPhotoItem[]> 
           tempFilePath,
           size: Number((files[idx] as { size?: number } | undefined)?.size ?? 0),
         }))
-        const oversized = items.find(i => i.size > EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES)
-        if (oversized) {
-          reject(new Error(`单张照片超过 ${EVIDENCE_CAPTURE_LIMITS.MAX_PHOTO_UPLOAD_BYTES / 1024 / 1024}MB 上限`))
-          return
-        }
-        resolve(items)
+        normalizeCapturedPhotos(items).then(resolve).catch(reject)
       },
       fail: err => reject(err),
-    })
-  })
-}
-
-function getWeixinFileSize(filePath: string, fallbackSize: number): Promise<number> {
-  if (typeof wx === 'undefined' || typeof wx.getFileSystemManager !== 'function')
-    return Promise.resolve(fallbackSize)
-
-  // 与上传器一致使用 ES6 Promise，兼容旧微信基础库。
-  return new Promise((resolve, reject) => {
-    wx.getFileSystemManager().stat({
-      path: filePath,
-      recursive: false,
-      success: (result) => {
-        const stats = result.stats
-        if (Array.isArray(stats) || !Number.isSafeInteger(stats.size) || stats.size <= 0) {
-          reject(new Error('微信 stat 未返回有效的视频字节数'))
-          return
-        }
-        resolve(stats.size)
-      },
-      fail: error => reject(new Error(`读取视频实际大小失败：${error.errMsg || 'stat 调用失败'}`)),
     })
   })
 }
@@ -217,14 +162,12 @@ function getWeixinFileSize(filePath: string, fallbackSize: number): Promise<numb
 async function compressVideoIfSupported(
   src: string,
   originalSize: number,
-  forceCompress = false,
 ): Promise<{ tempFilePath: string, size: number, compressed: boolean, compressionError?: string }> {
   const canUseWx = typeof wx !== 'undefined' && typeof wx.compressVideo === 'function'
   const canUseUni = typeof uni.compressVideo === 'function'
-  if ((!canUseWx && !canUseUni) || (!forceCompress && originalSize <= EVIDENCE_CAPTURE_LIMITS.CHUNK_UPLOAD_THRESHOLD_BYTES)) {
+  if ((!canUseWx && !canUseUni) || originalSize <= EVIDENCE_CAPTURE_LIMITS.CHUNK_UPLOAD_THRESHOLD_BYTES) {
     return { tempFilePath: src, size: originalSize, compressed: false }
   }
-  // T-0024 B-03：保持 ES6 Promise 构造，禁止 withResolvers 以兼容旧微信基础库。
   return new Promise((resolve) => {
     const onSuccess = (res: { tempFilePath: string, size: number | string }) => {
       const rawCompressedKb = Number(res.size)
@@ -238,7 +181,6 @@ async function compressVideoIfSupported(
       })
     }
     const onFail = (error?: { errMsg?: string }) => {
-      // 不支持或压缩失败时保留原文件；错误仅用于本页诊断，不进入实测摘要。
       resolve({
         tempFilePath: src,
         size: originalSize,
@@ -248,7 +190,6 @@ async function compressVideoIfSupported(
     }
     if (canUseWx) {
       const wxOptions = { src, quality: 'medium' as const, success: onSuccess, fail: onFail }
-      // 官方规定 quality 会忽略 bitrate/fps/resolution；当前类型包误将三者列为必填。
       wx.compressVideo(wxOptions as unknown as Parameters<typeof wx.compressVideo>[0])
     }
     else {
@@ -264,13 +205,10 @@ export function captureVideoFromCamera(options?: {
   maxDurationSec?: number
   camera?: 'back' | 'front'
   compress?: boolean
-  /** PoC 专用：小文件也调用 compressVideo，以实测真实压缩率；常规业务保持阈值跳过。 */
-  forceCompress?: boolean
 }): Promise<CapturedVideoResult> {
   const maxDuration = clampVideoDuration(options?.maxDurationSec)
   const camera = options?.camera ?? 'back'
   const enableCompress = options?.compress !== false
-  const forceCompress = enableCompress && options?.forceCompress === true
 
   return new Promise((resolve, reject) => {
     const canChooseMedia = typeof (uni as unknown as { chooseMedia?: unknown }).chooseMedia === 'function'
@@ -280,7 +218,7 @@ export function captureVideoFromCamera(options?: {
         return
       }
       const processed = enableCompress
-        ? await compressVideoIfSupported(rawPath, rawSize, forceCompress)
+        ? await compressVideoIfSupported(rawPath, rawSize)
         : { tempFilePath: rawPath, size: rawSize, compressed: false }
       const actualSize = await getWeixinFileSize(processed.tempFilePath, processed.size)
       if (actualSize > EVIDENCE_CAPTURE_LIMITS.MAX_VIDEO_UPLOAD_BYTES) {

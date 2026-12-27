@@ -305,9 +305,7 @@ async function executeEvidenceUpload(
     if (
       persisted.projectId !== options.projectId
       || persisted.fileSha !== fileSha
-      || persisted.filePath !== options.filePath
       || persisted.fileSize !== options.fileSize
-      || persisted.fileName !== fileName
       || persisted.contentType !== contentType
     ) {
       throw new Error('本地证据会话与当前文件不匹配，不能换文件继续同一会话')
@@ -323,6 +321,15 @@ async function executeEvidenceUpload(
         sha256: fileSha,
         content_type: contentType,
       }))
+    }
+    else if (persisted.filePath !== options.filePath || persisted.fileName !== fileName) {
+      // 文件从临时目录迁入离线持久化沙箱路径后，projectId + fileSha + fileSize + contentType
+      // 四项均严格一致时允许复用原会话续传，并同步更新本地记录的最新路径与文件名。
+      storage.set(storageKey, {
+        ...persisted,
+        filePath: options.filePath,
+        fileName,
+      } satisfies PersistedEvidenceSession)
     }
   }
   else {
