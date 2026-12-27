@@ -163,11 +163,14 @@ async def _seed_storage_and_baseline(test_client: TestClient, auth_headers: dict
 
     uid_sp, u_sp, p_sp = _mk_user(test_client, auth_headers)
     uid_sa, u_sa, p_sa = _mk_user(test_client, auth_headers)
+    uid_adm, u_adm, p_adm = _mk_user(test_client, auth_headers)
     m_sp = test_client.post("/tenant/members", json={"user_id": uid_sp}, headers=hdr_o).json()["data"]
     m_sa = test_client.post("/tenant/members", json={"user_id": uid_sa}, headers=hdr_o).json()["data"]
+    m_adm = test_client.post("/tenant/members", json={"user_id": uid_adm}, headers=hdr_o).json()["data"]
 
     hdr_sp = _mp_hdr(test_client, u_sp, p_sp)
     hdr_sa = _mp_hdr(test_client, u_sa, p_sa)
+    hdr_adm = _mp_hdr(test_client, u_adm, p_adm)
 
     async with async_db_session() as db:
         with cleared_tenant_context():
@@ -263,6 +266,17 @@ async def _seed_storage_and_baseline(test_client: TestClient, auth_headers: dict
     async with async_db_session() as db:
         token = TenantRequestContext._current.set(TenantRequestContext(tenant_id=tenant_id))
         try:
+            from app.modules.tenant.member.model import (
+                BizTenantAdminModel,
+                BizTenantAdminPermissionModel,
+            )
+
+            adm_row = BizTenantAdminModel(tenant_id=tenant_id, member_id=m_adm["id"])
+            db.add(adm_row)
+            await db.flush()
+            for perm in ("project_manage", "tenant_evidence_export"):
+                db.add(BizTenantAdminPermissionModel(tenant_id=tenant_id, admin_id=adm_row.id, permission_code=perm))
+            await db.flush()
             ext = await TenantNodeExtService(db).create_extension(
                 tenant_id,
                 TenantNodeExtCreateSchema(
@@ -284,6 +298,7 @@ async def _seed_storage_and_baseline(test_client: TestClient, auth_headers: dict
         hdr_o=hdr_o,
         hdr_sp=hdr_sp,
         hdr_sa=hdr_sa,
+        hdr_adm=hdr_adm,
         p_run=p_run["id"],
         p_stop=p_stop["id"],
         p_done=p_done["id"],
@@ -426,6 +441,13 @@ def _run_mp_app_full_lifecycle_assertions(test_client: TestClient, env: SimpleNa
     assert test_client.post(f"/tenant/projects/{env.p_done}/nodes/{done_node['id']}/reviews", json={"content": "竣工批注"}, headers=env.hdr_o).status_code == 200
 
     # 9. 受控预览 / 即时哈希核验 / 篡改样本 EX-15 阻断
+    # 8b. T-0037-E-P1-02: 无任命权企业管理员（仅持 project_manage + tenant_evidence_export，对齐 e2e_mp_admin）
+    assert test_client.get("/tenant/projects/list", headers=env.hdr_adm).status_code == 200
+    assert test_client.get(f"/tenant/projects/{env.p_run}/members", headers=env.hdr_adm).status_code == 403
+    assert test_client.get(f"/tenant/projects/{env.p_run}/nodes", headers=env.hdr_adm).status_code == 200
+    assert test_client.get(f"/tenant/projects/{env.p_run}/nodes/workbench", headers=env.hdr_adm).status_code == 200
+    assert test_client.get(f"/mp/evidence/media/projects/{env.p_run}", headers=env.hdr_adm).status_code == 200
+
     assert test_client.get(f"/mp/evidence/media/{normal_media['id']}/preview", headers=env.hdr_o).status_code == 200
     assert test_client.post(f"/mp/evidence/media/{normal_media['id']}/hash-verify", headers=env.hdr_o).status_code == 200
     async def _mark_tampered():

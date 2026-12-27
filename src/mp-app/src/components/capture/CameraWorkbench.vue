@@ -2,6 +2,7 @@
 import type { CaptureModeCode } from '@/constants/enums'
 import type { LocalDraftMedia } from '@/store/mpSessionStore'
 import { computed, ref } from 'vue'
+import { canRecordVideoInWorkbench } from '@/adapter'
 import { toCnIsoNow } from '@/utils/date'
 import { capturePhotoFromCamera, captureVideoFromCamera, EVIDENCE_CAPTURE_LIMITS } from '@/utils/evidenceCapture'
 
@@ -10,10 +11,13 @@ const props = withDefaults(defineProps<{
   drafts: LocalDraftMedia[]
   title?: string
   allowVideo?: boolean
+  /** 隐患整改/复查场景显式解锁 P 类节点视频录制（T-0037-E-P0-01 / DEC-005） */
+  unlockVideo?: boolean
   disabled?: boolean
 }>(), {
   title: '现场相机实拍',
   allowVideo: true,
+  unlockVideo: false,
   disabled: false,
 })
 
@@ -22,7 +26,13 @@ const emit = defineEmits<{
 }>()
 
 const capturing = ref(false)
-const canShootVideo = computed(() => props.allowVideo && props.captureMode === 'V')
+const canShootVideo = computed(() =>
+  canRecordVideoInWorkbench({
+    captureMode: props.captureMode,
+    allowVideo: props.allowVideo,
+    unlockVideo: props.unlockVideo,
+  }),
+)
 
 async function handleTakePhoto() {
   if (props.disabled || capturing.value)
@@ -113,7 +123,7 @@ function formatMb(bytes: number): string {
         拍现场照片
       </wd-button>
       <wd-button v-if="canShootVideo" type="primary" size="small" :loading="capturing" :disabled="props.disabled" @click="handleTakeVideo">
-        录现场视频（≤60s）
+        录现场视频（推荐30s/上限60s）
       </wd-button>
     </view>
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { LocalDraftMedia } from '@/store/mpSessionStore'
 import { ref } from 'vue'
+import { validatePaperDocNo } from '@/adapter'
 import { toCnIsoNow } from '@/utils/date'
 import { capturePhotoFromCamera } from '@/utils/evidenceCapture'
 
@@ -26,8 +27,9 @@ async function handleShootPaper() {
   if (props.disabled || capturing.value)
     return
   const cleanNo = docNo.value.trim()
-  if (!cleanNo) {
-    uni.showToast({ title: '请先填写纸质单据编号', icon: 'none' })
+  const docErr = validatePaperDocNo(cleanNo)
+  if (docErr) {
+    uni.showToast({ title: docErr, icon: 'none' })
     return
   }
   capturing.value = true

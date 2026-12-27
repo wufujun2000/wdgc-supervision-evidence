@@ -2,6 +2,7 @@
 import type { AdaptedMediaItem, AdaptedNodeTask } from '@/adapter'
 import type { ProjectNodeReviewOut } from '@/api/module_tenant'
 import { ATTACH_TAG, getCategoryShort, getStageLabel, getStatusLabel, MEDIA_TYPE } from '@/constants/enums'
+import { formatDateTime } from '@/utils/date'
 
 const props = defineProps<{
   show: boolean
@@ -109,7 +110,7 @@ const emit = defineEmits<{
         </view>
         <view v-for="rev in props.reviews" :key="rev.id" class="review-item">
           <text class="review-item__meta">
-            {{ rev.reviewer_role }} · {{ rev.created_time.slice(0, 16).replace('T', ' ') }}
+            {{ rev.reviewer_role }} · {{ formatDateTime(rev.created_time) }}
           </text>
           <text class="review-item__text">
             {{ rev.content }}

@@ -63,9 +63,11 @@ function sealedCountOf(nodeId: number): number {
 }
 
 function guardOf(task: AdaptedNodeTask) {
+  const nodeMedia = sessionStore.projectSealedMediaByNode(task.id)
   return resolveTaskActionGuard({
     task,
-    sealedEvidenceCount: sealedCountOf(task.id),
+    sealedEvidenceCount: nodeMedia.filter(m => m.status === 'sealed').length,
+    linkedEvidenceCount: nodeMedia.length,
     projectStatus: project.value?.status ?? 1,
     enterpriseFrozen: sessionStore.enterpriseFrozen,
     projectRole: sessionStore.myProjectRole,
@@ -84,22 +86,35 @@ async function searchCatalog(kw: string) {
   try {
     await sessionStore.loadNodeCatalog(kw)
   }
+  catch (err) {
+    uni.showToast({ title: err instanceof Error ? err.message : '加载节点目录失败', icon: 'none' })
+  }
   finally {
     catalogLoading.value = false
   }
 }
 
 async function handleCreateNode(payload: { node: AdaptedCatalogNode, sitePart: string, description: string }) {
-  await sessionStore.addNodeTask(payload.node, payload.sitePart, payload.description)
-  showSelectPopup.value = false
-  activeTab.value = 'pending'
-  uni.showToast({ title: '已添加节点任务', icon: 'success' })
+  try {
+    await sessionStore.addNodeTask(payload.node, payload.sitePart, payload.description)
+    showSelectPopup.value = false
+    activeTab.value = 'pending'
+    uni.showToast({ title: '已添加节点任务', icon: 'success' })
+  }
+  catch (err) {
+    uni.showToast({ title: err instanceof Error ? err.message : '添加节点任务失败', icon: 'none' })
+  }
 }
 
 async function openDetail(taskId: number) {
   detailTaskId.value = taskId
   showDetail.value = true
-  await sessionStore.loadNodeReviews(taskId)
+  try {
+    await sessionStore.loadNodeReviews(taskId)
+  }
+  catch {
+    // 保留已有缓存，错误提示由 HTTP 拦截器处理
+  }
 }
 
 function goCapture(taskId: number) {

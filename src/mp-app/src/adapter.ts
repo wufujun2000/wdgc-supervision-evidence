@@ -141,6 +141,7 @@ export interface AdaptedNodeTask {
   rectify_note: string | null
   description: string | null
   lock_version: number
+  created_id: number | null
   created_at_display: string
 }
 
@@ -500,6 +501,7 @@ export function adaptProjectNode(raw: ProjectNodeOut): AdaptedNodeTask {
     rectify_note: raw.rectify_note,
     description: raw.description,
     lock_version: raw.lock_version,
+    created_id: raw.created_id ?? null,
     created_at_display: formatDateTime(raw.created_time),
   }
 }
@@ -618,9 +620,60 @@ function minRoleShortLabel(minRole: ProjectRoleCode): string {
   return '需监理员及以上'
 }
 
+/**
+ * 现场拍摄工作台录像能力判定（T-0037-E-P0-01 / DEC-005 §四/§六.2）：
+ * 常规场景仅 V 类节点允许录像；隐患整改/复查场景通过 unlockVideo 显式解锁 P 类节点视频录制。
+ */
+export function canRecordVideoInWorkbench(params: {
+  captureMode: CaptureModeCode
+  allowVideo?: boolean
+  unlockVideo?: boolean
+}): boolean {
+  return (params.allowVideo ?? true) && (params.captureMode === 'V' || Boolean(params.unlockVideo))
+}
+
+/**
+ * P-MP-04 常规履证采集提交门槛校验（T-0037-E-P0-02 / RULE-04 §1.3）：
+ * - V 类（视频＋照片）：至少 4 张照片 且 至少 1 段视频
+ * - P 类（仅照片）：至少 2 张照片（全景 1＋细部 1）
+ * - 常规补充说明（B104）：不超过 50 字
+ */
+export function validateNormalCaptureDrafts(
+  captureMode: CaptureModeCode,
+  drafts: ReadonlyArray<{ mediaType: MediaTypeCode }>,
+  supplementNote?: string,
+): string | null {
+  const photoCount = drafts.filter(d => d.mediaType === 'photo').length
+  const videoCount = drafts.filter(d => d.mediaType === 'video').length
+  if (captureMode === 'V') {
+    if (photoCount < 4 || videoCount < 1)
+      return '视频＋照片节点须至少拍摄 4 张现场照片且录制 1 段现场视频'
+  }
+  else if (photoCount < 2) {
+    return '仅照片节点须至少拍摄 2 张现场照片（全景 1＋细部 1）'
+  }
+  if ((supplementNote ?? '').trim().length > 50)
+    return '常规补充说明（B104）不得超过 50 字'
+  return null
+}
+
+/**
+ * 纸质单据编号单值校验（T-0037-E-P1-01）：每张翻拍单据仅允许单一编号，禁含英文或中文逗号。
+ */
+export function validatePaperDocNo(raw: string): string | null {
+  const clean = raw.trim()
+  if (!clean)
+    return '请先填写纸质单据编号'
+  if (/[，,]/.test(clean))
+    return '每张翻拍单据仅可填写单个单据编号，禁止包含逗号'
+  return null
+}
+
 export function resolveTaskActionGuard(params: {
-  task: Pick<AdaptedNodeTask, 'node_status' | 'min_duty_role' | 'category_code' | 'submitted_by_user_id'>
+  task: Pick<AdaptedNodeTask, 'node_status' | 'min_duty_role' | 'category_code' | 'submitted_by_user_id' | 'created_id'>
   sealedEvidenceCount: number
+  /** 未软删关联证据总数（draft + sealed）；缺省回退至 sealedEvidenceCount */
+  linkedEvidenceCount?: number
   projectStatus: ProjectStatusCode
   enterpriseFrozen: boolean
   projectRole: ProjectRoleCode | null
@@ -635,13 +688,17 @@ export function resolveTaskActionGuard(params: {
   const meetsRoleLevel = projectRole !== null && roleRank >= requiredRank
   const meetsHazardScope = projectRole !== 'SP' || boundCategories.includes(task.category_code)
 
-  // 作废：仅零证据空白 pending 节点，且项目在筹备中或状态允许选加、企业未冻结、满足角色门槛
+  // 作废（T-0037-E-P1-03）：仅 SZ 或节点创建者，且未软删 draft+sealed 总数为 0 的空白 pending 节点
+  const totalLinked = params.linkedEvidenceCount ?? params.sealedEvidenceCount
+  const isCreatorOrDirector = projectRole === 'SZ'
+    || (currentUserId !== null && task.created_id !== null && task.created_id === currentUserId)
   const canVoid = task.node_status === 'pending'
-    && params.sealedEvidenceCount === 0
+    && totalLinked === 0
     && !enterpriseFrozen
     && statusMeta.canSelectNode
     && meetsRoleLevel
     && meetsHazardScope
+    && isCreatorOrDirector
 
   // 常规采集权限
   let canCapture = false
@@ -741,6 +798,7 @@ export function resolveHazardReadWriteState(params: {
   projectStatus: ProjectStatusCode | null
   hasTask: boolean
   canRectifyByRole: boolean
+  nodeStatus?: NodeTaskStatusCode | null
   rectifyReason?: string
 }): HazardReadWriteState {
   if (!params.hasTask || params.projectStatus === null) {
@@ -770,6 +828,13 @@ export function resolveHazardReadWriteState(params: {
       canViewHistory: true,
       canWrite: false,
       readonlyNotice: statusMeta.writeRule,
+    }
+  }
+  if (params.nodeStatus === 'closed_rectified' || params.nodeStatus === 'closed_normal') {
+    return {
+      canViewHistory: true,
+      canWrite: false,
+      readonlyNotice: '该隐患节点已销项闭环，保留只读查阅。',
     }
   }
   if (!params.canRectifyByRole) {

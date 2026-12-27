@@ -197,8 +197,16 @@ export const useMpSessionStore = defineStore('mpSession', {
       this.loading = true
       this.lastError = ''
       try {
+        // 无任命权的企业管理员（如 e2e_mp_admin）无权拉取成员列表，仅对 403 降级为 []，保留 401 冻结与 5xx 抛出（T-0037-E-P1-02）
+        const membersPromise = TenantAPI.listProjectMembers(projectId, { silent: true }).catch((err) => {
+          const status = (err as { statusCode?: number } | null)?.statusCode
+          const code = (err as { error_code?: string | null } | null)?.error_code
+          if (status === 403 && code !== 'ENTERPRISE_FROZEN')
+            return []
+          throw err
+        })
         const [members, nodes, workbench, media] = await Promise.all([
-          TenantAPI.listProjectMembers(projectId),
+          membersPromise,
           TenantAPI.listProjectNodes(projectId),
           TenantAPI.getNodeWorkbench(projectId),
           EvidenceMediaAPI.listByProject(projectId),
@@ -282,7 +290,7 @@ export const useMpSessionStore = defineStore('mpSession', {
         projectNodeId: params.task.id,
         rectifyUiTag: params.rectifyUiTag,
         shotAt: params.draft.capturedAtIso,
-        relatedDocNos: params.relatedDocNos ?? params.draft.docNo ?? '',
+        relatedDocNos: params.draft.docNo || params.relatedDocNos || '',
         coreRiskBrief: params.coreRiskBrief,
         mediaGuid,
         supplementNote: params.supplementNote ?? null,
@@ -325,7 +333,7 @@ export const useMpSessionStore = defineStore('mpSession', {
           rectifyUiTag: params.rectifyUiTag,
           shotAt: params.draft.capturedAtIso,
           clientClock: toCnIsoNow(),
-          relatedDocNos: params.relatedDocNos ?? params.draft.docNo ?? '',
+          relatedDocNos: params.draft.docNo || params.relatedDocNos || '',
           coreRiskBrief: params.coreRiskBrief,
           mediaGuid,
           supplementNote: params.supplementNote ?? null,
@@ -399,7 +407,7 @@ export const useMpSessionStore = defineStore('mpSession', {
           draft: d,
           rectifyUiTag: params.rectifyUiTag,
           coreRiskBrief: `${params.task.node_code} ${params.rectifyUiTag} ${d.title}`.slice(0, 200),
-          relatedDocNos: params.relatedDocNos ?? d.docNo ?? '',
+          relatedDocNos: d.docNo || params.relatedDocNos || '',
         })
       }
       await this.refreshCurrentProject()

@@ -8,6 +8,7 @@ import CameraWorkbench from '@/components/capture/CameraWorkbench.vue'
 import PaperDocCapture from '@/components/capture/PaperDocCapture.vue'
 import HazardReadinessBar from '@/components/hazard/HazardReadinessBar.vue'
 import { ATTACH_TAG, MEDIA_TYPE } from '@/constants/enums'
+import { formatDateTime } from '@/utils/date'
 
 const props = defineProps<{
   task: AdaptedNodeTask
@@ -185,7 +186,7 @@ function handleCloseHazard() {
         <text class="section-title">
           ① 隐患原貌影像（_QZ，必齐）
         </text>
-        <CameraWorkbench v-model:drafts="qzMediaDrafts" :capture-mode="props.task.capture_mode" title="拍摄隐患原貌" :disabled="props.submitting" />
+        <CameraWorkbench v-model:drafts="qzMediaDrafts" :capture-mode="props.task.capture_mode" unlock-video title="拍摄隐患原貌" :disabled="props.submitting" />
         <wd-button type="primary" size="small" :disabled="qzMediaDrafts.length === 0 || props.submitting" @click="submitStep('隐患原貌影像', qzMediaDrafts, '_QZ', () => { qzMediaDrafts = [] })">
           确认固化隐患原貌（_QZ）
         </wd-button>
@@ -205,7 +206,7 @@ function handleCloseHazard() {
         <text class="section-title">
           ③ 整改过程补拍（_GZ，可选）
         </text>
-        <CameraWorkbench v-model:drafts="gzMediaDrafts" :capture-mode="props.task.capture_mode" title="过程复查补拍" :disabled="props.submitting" />
+        <CameraWorkbench v-model:drafts="gzMediaDrafts" :capture-mode="props.task.capture_mode" unlock-video title="过程复查补拍" :disabled="props.submitting" />
         <wd-button type="primary" plain size="small" :disabled="gzMediaDrafts.length === 0 || props.submitting" @click="submitStep('整改过程补拍', gzMediaDrafts, '_GZ', () => { gzMediaDrafts = [] })">
           确认固化过程补拍（_GZ）
         </wd-button>
@@ -215,7 +216,7 @@ function handleCloseHazard() {
         <text class="section-title">
           ④ 整改完成对照影像（_HW，必齐）
         </text>
-        <CameraWorkbench v-model:drafts="hwMediaDrafts" :capture-mode="props.task.capture_mode" title="拍摄整改完成对照" :disabled="props.submitting" />
+        <CameraWorkbench v-model:drafts="hwMediaDrafts" :capture-mode="props.task.capture_mode" unlock-video title="拍摄整改完成对照" :disabled="props.submitting" />
         <wd-button type="primary" size="small" :disabled="hwMediaDrafts.length === 0 || props.submitting" @click="submitStep('整改完成影像', hwMediaDrafts, '_HW', () => { hwMediaDrafts = [] })">
           确认固化整改完成（_HW）
         </wd-button>
@@ -295,7 +296,7 @@ function handleCloseHazard() {
       </view>
       <view v-for="rev in props.reviews" :key="rev.id" class="review-row">
         <text class="review-row__meta">
-          {{ rev.reviewer_role }} · {{ rev.created_time.slice(0, 16).replace('T', ' ') }}
+          {{ rev.reviewer_role }} · {{ formatDateTime(rev.created_time) }}
         </text>
         <text class="review-row__text">
           {{ rev.content }}

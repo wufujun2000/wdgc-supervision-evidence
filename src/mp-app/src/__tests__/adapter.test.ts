@@ -6,11 +6,14 @@ import {
   buildNonListMediaDraftPayload,
   buildRectifyClosePayload,
   buildRectifyInfoUpdatePayload,
+  canRecordVideoInWorkbench,
   computeHazardReadiness,
   fromBackendNodeSource,
   resolveHazardReadWriteState,
   resolveTaskActionGuard,
   toBackendNodeSource,
+  validateNormalCaptureDrafts,
+  validatePaperDocNo,
 } from '@/adapter'
 import { formatBackendDeadlineToCnYmd, formatDateTime, isDeadlineOverdue } from '@/utils/date'
 
@@ -247,8 +250,9 @@ describe('adapter.ts — 节点来源、媒体契约、4项齐件与读写分离
 
     // 监理员面对 SP 门槛 -> 「需专监及以上」
     const gCap = resolveTaskActionGuard({
-      task: { node_status: 'pending', min_duty_role: 'SP', category_code: '01', submitted_by_user_id: null },
+      task: { node_status: 'pending', min_duty_role: 'SP', category_code: '01', submitted_by_user_id: null, created_id: 99 },
       sealedEvidenceCount: 0,
+      linkedEvidenceCount: 0,
       projectStatus: 0,
       enterpriseFrozen: false,
       projectRole: 'SA',
@@ -257,11 +261,13 @@ describe('adapter.ts — 节点来源、媒体契约、4项齐件与读写分离
     })
     expect(gCap.canCapture).toBe(false)
     expect(gCap.captureShortLabel).toBe('需专监及以上')
+    expect(gCap.canVoid).toBe(false)
 
     // 监理员面对他人提报的待整改节点 -> 「无销项权限」（不得写「仅监理员可销项」）
     const gRec = resolveTaskActionGuard({
-      task: { node_status: 'pending_rectify', min_duty_role: 'SA', category_code: '01', submitted_by_user_id: 99 },
+      task: { node_status: 'pending_rectify', min_duty_role: 'SA', category_code: '01', submitted_by_user_id: 99, created_id: 99 },
       sealedEvidenceCount: 1,
+      linkedEvidenceCount: 1,
       projectStatus: 0,
       enterpriseFrozen: false,
       projectRole: 'SA',
@@ -287,5 +293,58 @@ describe('adapter.ts — 节点来源、媒体契约、4项齐件与读写分离
       expect(rw.canWrite).toBe(false)
       expect(rw.readonlyNotice.length).toBeGreaterThan(0)
     }
+  })
+
+  it('专家复核回归：E-P0-01 隐患页解锁视频 / E-P0-02 V 类 4 照 1 视 / E-P1-01 单据禁逗号 / E-P1-03 作废门禁 / E-P2-01 已销项文案', () => {
+    // E-P0-01: P 类常规禁录像，隐患页显式 unlockVideo 后解锁
+    expect(canRecordVideoInWorkbench({ captureMode: 'P' })).toBe(false)
+    expect(canRecordVideoInWorkbench({ captureMode: 'P', unlockVideo: true })).toBe(true)
+    expect(canRecordVideoInWorkbench({ captureMode: 'V' })).toBe(true)
+    expect(canRecordVideoInWorkbench({ captureMode: 'V', allowVideo: false, unlockVideo: true })).toBe(false)
+
+    // E-P0-02: V 类须至少 4 照 + 1 视；P 类须至少 2 照
+    const mk = (mediaType: 'photo' | 'video', count: number) =>
+      Array.from({ length: count }, () => ({ mediaType }))
+    expect(validateNormalCaptureDrafts('V', mk('photo', 4))).not.toBeNull()
+    expect(validateNormalCaptureDrafts('V', [...mk('video', 1), ...mk('photo', 3)])).not.toBeNull()
+    expect(validateNormalCaptureDrafts('V', mk('photo', 1))).not.toBeNull()
+    expect(validateNormalCaptureDrafts('V', [...mk('video', 1), ...mk('photo', 4)])).toBeNull()
+    expect(validateNormalCaptureDrafts('P', mk('photo', 1))).not.toBeNull()
+    expect(validateNormalCaptureDrafts('P', mk('photo', 2))).toBeNull()
+    expect(validateNormalCaptureDrafts('P', mk('photo', 2), 'x'.repeat(51))).not.toBeNull()
+
+    // E-P1-01: 纸质单据编号禁空且禁中英文逗号
+    expect(validatePaperDocNo('')).not.toBeNull()
+    expect(validatePaperDocNo('TZ-001,ZT-002')).not.toBeNull()
+    expect(validatePaperDocNo('TZ-001，ZT-002')).not.toBeNull()
+    expect(validatePaperDocNo('TZ-2026-001')).toBeNull()
+
+    // E-P1-03: 仅 SZ 或创建者，且 draft + sealed 总数为 0 方可作废
+    const base = {
+      projectStatus: 0 as const,
+      enterpriseFrozen: false,
+      boundCategories: ['01' as const],
+    }
+    const saTask = { node_status: 'pending' as const, min_duty_role: 'SA' as const, category_code: '01' as const, submitted_by_user_id: null, created_id: 20 }
+    expect(resolveTaskActionGuard({ ...base, task: saTask, sealedEvidenceCount: 0, linkedEvidenceCount: 0, projectRole: 'SA', currentUserId: 10 }).canVoid).toBe(false)
+    expect(resolveTaskActionGuard({ ...base, task: saTask, sealedEvidenceCount: 0, linkedEvidenceCount: 0, projectRole: 'SP', currentUserId: 10 }).canVoid).toBe(false)
+    expect(resolveTaskActionGuard({ ...base, task: saTask, sealedEvidenceCount: 0, linkedEvidenceCount: 0, projectRole: 'SA', currentUserId: 20 }).canVoid).toBe(true)
+    expect(resolveTaskActionGuard({ ...base, task: saTask, sealedEvidenceCount: 0, linkedEvidenceCount: 0, projectRole: 'SZ', currentUserId: 30 }).canVoid).toBe(true)
+    // 含未固化 draft 媒体（sealed=0, linked=1）禁止作废
+    expect(resolveTaskActionGuard({ ...base, task: saTask, sealedEvidenceCount: 0, linkedEvidenceCount: 1, projectRole: 'SZ', currentUserId: 30 }).canVoid).toBe(false)
+
+    // E-P2-01: 在监项目下查看已销项闭环节点，提示语准确反映终态而非“无权”
+    const closedRw = resolveHazardReadWriteState({
+      isPlatformRole: false,
+      enterpriseFrozen: false,
+      projectStatus: 0,
+      hasTask: true,
+      canRectifyByRole: false,
+      nodeStatus: 'closed_rectified',
+      rectifyReason: '',
+    })
+    expect(closedRw.canViewHistory).toBe(true)
+    expect(closedRw.canWrite).toBe(false)
+    expect(closedRw.readonlyNotice).toBe('该隐患节点已销项闭环，保留只读查阅。')
   })
 })

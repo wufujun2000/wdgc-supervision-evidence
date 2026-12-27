@@ -183,8 +183,11 @@ export const TenantAPI = {
     return http.Get<ProjectOut>(`${TENANT_BASE}/projects/${projectId}`, { cacheFor: 0 })
   },
 
-  listProjectMembers(projectId: number) {
-    return http.Get<ProjectMemberOut[]>(`${TENANT_BASE}/projects/${projectId}/members`, { cacheFor: 0 })
+  listProjectMembers(projectId: number, options?: { silent?: boolean }) {
+    return http.Get<ProjectMemberOut[]>(`${TENANT_BASE}/projects/${projectId}/members`, {
+      cacheFor: 0,
+      ...(options?.silent ? { meta: { silent: true } } : {}),
+    })
   },
 
   getNodeCatalog(projectId: number, params?: NodeCatalogQueryParams) {

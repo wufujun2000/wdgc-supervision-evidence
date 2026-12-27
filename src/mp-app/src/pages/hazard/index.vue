@@ -31,6 +31,7 @@ const roleGuard = computed(() => {
   return resolveTaskActionGuard({
     task: task.value,
     sealedEvidenceCount: nodeMedia.value.filter(m => m.status === 'sealed').length,
+    linkedEvidenceCount: nodeMedia.value.length,
     projectStatus: project.value.status,
     enterpriseFrozen: sessionStore.enterpriseFrozen,
     projectRole: sessionStore.myProjectRole,
@@ -51,6 +52,7 @@ const rwState = computed(() =>
     projectStatus: project.value?.status ?? null,
     hasTask: Boolean(task.value),
     canRectifyByRole: Boolean(roleGuard.value?.canRectify),
+    nodeStatus: task.value?.node_status ?? null,
     rectifyReason: roleGuard.value?.rectifyReason,
   }),
 )

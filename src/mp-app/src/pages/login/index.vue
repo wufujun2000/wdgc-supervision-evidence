@@ -134,6 +134,11 @@ async function handleBindSubmit(payload: { username: string, password: string })
     showBindModal.value = false
     await afterAuthenticated()
   }
+  catch (err) {
+    const code = (err as { error_code?: string | null })?.error_code
+    if (code === 'ENTERPRISE_FROZEN')
+      frozenTip.value = true
+  }
   finally {
     loading.value = false
   }
@@ -144,6 +149,11 @@ async function handleSelectProject(projectId: number) {
   try {
     await sessionStore.selectProject(projectId)
     uni.reLaunch({ url: '/pages/home/index' })
+  }
+  catch (err) {
+    const code = (err as { error_code?: string | null })?.error_code
+    if (code === 'ENTERPRISE_FROZEN')
+      frozenTip.value = true
   }
   finally {
     loading.value = false

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LocalDraftMedia } from '@/store/mpSessionStore'
 import { computed, ref } from 'vue'
-import { resolveTaskActionGuard } from '@/adapter'
+import { resolveTaskActionGuard, validateNormalCaptureDrafts } from '@/adapter'
 import CameraWorkbench from '@/components/capture/CameraWorkbench.vue'
 import CaptureOptionalPanel from '@/components/capture/CaptureOptionalPanel.vue'
 import PaperDocCapture from '@/components/capture/PaperDocCapture.vue'
@@ -34,9 +34,11 @@ const project = computed(() => sessionStore.currentProject)
 const guard = computed(() => {
   if (!task.value || !project.value)
     return null
+  const nodeMedia = sessionStore.projectSealedMediaByNode(task.value.id)
   return resolveTaskActionGuard({
     task: task.value,
-    sealedEvidenceCount: sessionStore.projectSealedMediaByNode(task.value.id).filter(m => m.status === 'sealed').length,
+    sealedEvidenceCount: nodeMedia.filter(m => m.status === 'sealed').length,
+    linkedEvidenceCount: nodeMedia.length,
     projectStatus: project.value.status,
     enterpriseFrozen: sessionStore.enterpriseFrozen,
     projectRole: sessionStore.myProjectRole,
@@ -48,20 +50,7 @@ const guard = computed(() => {
 function validateBeforeSubmit(): string | null {
   if (!task.value)
     return '未定位到节点任务'
-  if (task.value.capture_mode === 'V') {
-    const hasVideo = drafts.value.some(d => d.mediaType === 'video')
-    const photoCount = drafts.value.filter(d => d.mediaType === 'photo').length
-    if (!hasVideo && photoCount < 1)
-      return '视频＋照片节点请至少录制 1 段现场视频或拍摄照片锚定起止'
-  }
-  else {
-    const photoCount = drafts.value.filter(d => d.mediaType === 'photo').length
-    if (photoCount < 2)
-      return '仅照片节点须至少拍摄 2 张现场照片（全景 1＋细部 1）'
-  }
-  if (supplementNote.value.trim().length > 50)
-    return '常规补充说明（B104）不得超过 50 字'
-  return null
+  return validateNormalCaptureDrafts(task.value.capture_mode, drafts.value, supplementNote.value)
 }
 
 function handleSubmit() {

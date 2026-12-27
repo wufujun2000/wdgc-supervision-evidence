@@ -3,6 +3,7 @@ import type { AdaptedMediaItem, AdaptedNodeTask } from '@/adapter'
 import type { ProjectNodeReviewOut } from '@/api/module_tenant'
 import { ref } from 'vue'
 import { ATTACH_TAG, getStatusLabel, MEDIA_TYPE } from '@/constants/enums'
+import { formatDateTime } from '@/utils/date'
 
 const props = defineProps<{
   show: boolean
@@ -113,7 +114,7 @@ function handleSubmit() {
         </view>
         <view v-for="r in props.reviews" :key="r.id" class="review-box">
           <text class="review-box__meta">
-            {{ r.reviewer_role }} · {{ r.created_time.slice(0, 16).replace('T', ' ') }}
+            {{ r.reviewer_role }} · {{ formatDateTime(r.created_time) }}
           </text>
           <text class="review-box__text">
             {{ r.content }}
