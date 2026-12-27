@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import AuthAPI from '@/api/module_system/auth'
 import UserAPI from '@/api/module_system/user'
 import { ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY } from '@/constants'
+import { useMpSessionStore } from '@/store/mpSessionStore'
 import { Storage } from '@/utils/storage'
 
 export const useUserStore = defineStore('appUserInfo', {
@@ -67,9 +68,9 @@ export const useUserStore = defineStore('appUserInfo', {
       this.clearUserInfo()
     },
 
-    /** 是否已登录（仅判断，不跳转；跳转由路由守卫与 HTTP 拦截器统一处理） */
+    /** 是否已登录（仅判断，不跳转；先读响应式 userInfo 确保 Vue computed 建立依赖追踪） */
     isLoggedIn(): boolean {
-      return !!(this.getAccessToken() && this.userInfo)
+      return Boolean(this.userInfo && this.getAccessToken())
     },
 
     async handleLogin(loginFn: () => Promise<LoginResult>, loginType: string): Promise<LoginResult> {
@@ -82,8 +83,20 @@ export const useUserStore = defineStore('appUserInfo', {
         this.setAccessToken(result.access_token)
         this.setRefreshToken(result.refresh_token)
 
-        // 登录成功后获取用户信息
-        await this.getInfo()
+        // 登录成功后拉取用户信息（强制改密账号会返回 403 PASSWORD_MUST_CHANGE，需保留标记引导改密）
+        const info = await this.getInfo()
+        if (result.user_info?.must_change_password && info) {
+          this.setUserInfo({ ...info, pwd_must_change: true })
+        }
+        else if (result.user_info?.must_change_password && !info) {
+          this.setUserInfo({
+            id: result.user_info.id,
+            username: result.user_info.username,
+            name: result.user_info.name,
+            is_superuser: result.user_info.is_superuser,
+            pwd_must_change: true,
+          })
+        }
 
         return result
       }
@@ -137,9 +150,10 @@ export const useUserStore = defineStore('appUserInfo', {
       catch (error) {
         console.error('登出失败', error)
       }
+      // 退出登录时统一清理本地令牌、用户信息与业务会话缓存，防止跨账号残留
       finally {
         this.clearAll() // 清除本地的 token 与用户信息
-        // 跳转到登录页面
+        useMpSessionStore().resetSessionData()
         uni.reLaunch({
           url: '/pages/login/index',
         })

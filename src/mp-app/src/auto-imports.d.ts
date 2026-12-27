@@ -10,15 +10,16 @@ declare global {
   const EVIDENCE_CHUNK_SIZE_BYTES: typeof import('./utils/evidenceUpload')['EVIDENCE_CHUNK_SIZE_BYTES']
   const EffectScope: typeof import('vue')['EffectScope']
   const EvidenceUploadCancelledError: typeof import('./utils/evidenceUpload')['EvidenceUploadCancelledError']
+  const PASSWORD_COMPLEXITY_HINT: typeof import('./utils/password')['PASSWORD_COMPLEXITY_HINT']
   const Storage: typeof import('./utils/storage')['Storage']
-  const TEMPLATE_IDS: typeof import('./composables/useSubscribeMessage')['TEMPLATE_IDS']
   const acceptHMRUpdate: typeof import('pinia')['acceptHMRUpdate']
+  const addDaysYmd: typeof import('./utils/date')['addDaysYmd']
   const asyncComputed: typeof import('@vueuse/core')['asyncComputed']
   const autoResetRef: typeof import('@vueuse/core')['autoResetRef']
-  const buildEvidencePocSummary: typeof import('./utils/evidenceCapture')['buildEvidencePocSummary']
   const capturePhotoFromCamera: typeof import('./utils/evidenceCapture')['capturePhotoFromCamera']
   const captureVideoFromCamera: typeof import('./utils/evidenceCapture')['captureVideoFromCamera']
   const clampVideoDuration: typeof import('./utils/evidenceCapture')['clampVideoDuration']
+  const computeMpNavMetrics: typeof import('./utils/mpLayout')['computeMpNavMetrics']
   const computed: typeof import('vue')['computed']
   const computedAsync: typeof import('@vueuse/core')['computedAsync']
   const computedEager: typeof import('@vueuse/core')['computedEager']
@@ -47,18 +48,24 @@ declare global {
   const eagerComputed: typeof import('@vueuse/core')['eagerComputed']
   const effectScope: typeof import('vue')['effectScope']
   const extendRef: typeof import('@vueuse/core')['extendRef']
+  const formatBackendDeadlineToCnYmd: typeof import('./utils/date')['formatBackendDeadlineToCnYmd']
+  const formatChineseToday: typeof import('./utils/date')['formatChineseToday']
+  const formatDateTime: typeof import('./utils/date')['formatDateTime']
+  const formatDateYmd: typeof import('./utils/date')['formatDateYmd']
+  const generateMediaGuid: typeof import('./utils/password')['generateMediaGuid']
   const getActivePinia: typeof import('pinia')['getActivePinia']
   const getCurrentInstance: typeof import('vue')['getCurrentInstance']
   const getCurrentPath: typeof import('./utils/index')['getCurrentPath']
   const getCurrentScope: typeof import('vue')['getCurrentScope']
   const getEvidenceFileMetadata: typeof import('./utils/evidenceUpload')['getEvidenceFileMetadata']
   const getEvidenceSessionStorageKey: typeof import('./utils/evidenceUpload')['getEvidenceSessionStorageKey']
-  const getSystemTheme: typeof import('./utils/systemTheme')['getSystemTheme']
+  const getMpNavMetrics: typeof import('./utils/mpLayout')['getMpNavMetrics']
+  const getWeixinFileSize: typeof import('./utils/evidenceCapture')['getWeixinFileSize']
   const h: typeof import('vue')['h']
   const ignorableWatch: typeof import('@vueuse/core')['ignorableWatch']
-  const initializeThemeOnce: typeof import('./utils/systemTheme')['initializeThemeOnce']
   const inject: typeof import('vue')['inject']
   const injectLocal: typeof import('@vueuse/core')['injectLocal']
+  const isDeadlineOverdue: typeof import('./utils/date')['isDeadlineOverdue']
   const isDefined: typeof import('@vueuse/core')['isDefined']
   const isProxy: typeof import('vue')['isProxy']
   const isReactive: typeof import('vue')['isReactive']
@@ -71,6 +78,7 @@ declare global {
   const mapStores: typeof import('pinia')['mapStores']
   const mapWritableState: typeof import('pinia')['mapWritableState']
   const markRaw: typeof import('vue')['markRaw']
+  const maskMobile: typeof import('./utils/password')['maskMobile']
   const nextTick: typeof import('vue')['nextTick']
   const onActivated: typeof import('vue')['onActivated']
   const onAddToFavorites: typeof import('@dcloudio/uni-app')['onAddToFavorites']
@@ -117,6 +125,7 @@ declare global {
   const persistPlugin: typeof import('./store/persist')['persistPlugin']
   const provide: typeof import('vue')['provide']
   const provideLocal: typeof import('@vueuse/core')['provideLocal']
+  const reLaunchLogin: typeof import('./utils/mpNav')['reLaunchLogin']
   const reactify: typeof import('@vueuse/core')['reactify']
   const reactifyObject: typeof import('@vueuse/core')['reactifyObject']
   const reactive: typeof import('vue')['reactive']
@@ -130,9 +139,11 @@ declare global {
   const refDefault: typeof import('@vueuse/core')['refDefault']
   const refThrottled: typeof import('@vueuse/core')['refThrottled']
   const refWithControl: typeof import('@vueuse/core')['refWithControl']
+  const resetMpNavMetricsCache: typeof import('./utils/mpLayout')['resetMpNavMetricsCache']
   const resolveComponent: typeof import('vue')['resolveComponent']
   const resolveRef: typeof import('@vueuse/core')['resolveRef']
   const resolveUnref: typeof import('@vueuse/core')['resolveUnref']
+  const returnToTasksPage: typeof import('./utils/mpNav')['returnToTasksPage']
   const setActivePinia: typeof import('pinia')['setActivePinia']
   const setMapStoreSuffix: typeof import('pinia')['setMapStoreSuffix']
   const shallowReactive: typeof import('vue')['shallowReactive']
@@ -140,13 +151,13 @@ declare global {
   const shallowRef: typeof import('vue')['shallowRef']
   const shouldUseChunkUpload: typeof import('./utils/evidenceCapture')['shouldUseChunkUpload']
   const storeToRefs: typeof import('pinia')['storeToRefs']
-  const subscribeSystemThemeChange: typeof import('./utils/systemTheme')['subscribeSystemThemeChange']
+  const switchToTab: typeof import('./utils/mpNav')['switchToTab']
   const syncRef: typeof import('@vueuse/core')['syncRef']
   const syncRefs: typeof import('@vueuse/core')['syncRefs']
   const templateRef: typeof import('@vueuse/core')['templateRef']
-  const themeColorOptions: typeof import('./composables/useTheme')['themeColorOptions']
   const throttledRef: typeof import('@vueuse/core')['throttledRef']
   const throttledWatch: typeof import('@vueuse/core')['throttledWatch']
+  const toCnIsoNow: typeof import('./utils/date')['toCnIsoNow']
   const toLoginPage: typeof import('./utils/toLoginPage')['toLoginPage']
   const toRaw: typeof import('vue')['toRaw']
   const toReactive: typeof import('@vueuse/core')['toReactive']
@@ -165,7 +176,6 @@ declare global {
   const uploadCapturedEvidence: typeof import('./utils/evidenceCapture')['uploadCapturedEvidence']
   const uploadEvidenceFile: typeof import('./utils/evidenceUpload')['uploadEvidenceFile']
   const useActiveElement: typeof import('@vueuse/core')['useActiveElement']
-  const useAiChat: typeof import('./composables/useAiChat')['useAiChat']
   const useAnimate: typeof import('@vueuse/core')['useAnimate']
   const useArrayDifference: typeof import('@vueuse/core')['useArrayDifference']
   const useArrayEvery: typeof import('@vueuse/core')['useArrayEvery']
@@ -193,7 +203,6 @@ declare global {
   const useClipboardItems: typeof import('@vueuse/core')['useClipboardItems']
   const useCloned: typeof import('@vueuse/core')['useCloned']
   const useColorMode: typeof import('@vueuse/core')['useColorMode']
-  const useConfigStore: typeof import('./store/configStore')['useConfigStore']
   const useConfirmDialog: typeof import('@vueuse/core')['useConfirmDialog']
   const useCounter: typeof import('@vueuse/core')['useCounter']
   const useCssModule: typeof import('vue')['useCssModule']
@@ -238,7 +247,6 @@ declare global {
   const useGlobalLoading: typeof import('./composables/useGlobalLoading')['useGlobalLoading']
   const useGlobalMessage: typeof import('./composables/useGlobalMessage')['useGlobalMessage']
   const useGlobalToast: typeof import('./composables/useGlobalToast')['useGlobalToast']
-  const useI18nNavTitle: typeof import('./composables/useI18nNavTitle')['useI18nNavTitle']
   const useIdle: typeof import('@vueuse/core')['useIdle']
   const useImage: typeof import('@vueuse/core')['useImage']
   const useInfiniteScroll: typeof import('@vueuse/core')['useInfiniteScroll']
@@ -247,7 +255,6 @@ declare global {
   const useIntervalFn: typeof import('@vueuse/core')['useIntervalFn']
   const useKeyModifier: typeof import('@vueuse/core')['useKeyModifier']
   const useLastChanged: typeof import('@vueuse/core')['useLastChanged']
-  const useListPage: typeof import('./composables/useListPage')['useListPage']
   const useLocalStorage: typeof import('@vueuse/core')['useLocalStorage']
   const useMagicKeys: typeof import('@vueuse/core')['useMagicKeys']
   const useManualRefHistory: typeof import('@vueuse/core')['useManualRefHistory']
@@ -259,6 +266,7 @@ declare global {
   const useMouse: typeof import('@vueuse/core')['useMouse']
   const useMouseInElement: typeof import('@vueuse/core')['useMouseInElement']
   const useMousePressed: typeof import('@vueuse/core')['useMousePressed']
+  const useMpSessionStore: typeof import('./store/mpSessionStore')['useMpSessionStore']
   const useMutationObserver: typeof import('@vueuse/core')['useMutationObserver']
   const useNavigatorLanguage: typeof import('@vueuse/core')['useNavigatorLanguage']
   const useNetwork: typeof import('@vueuse/core')['useNetwork']
@@ -295,7 +303,6 @@ declare global {
   const useScrollLock: typeof import('@vueuse/core')['useScrollLock']
   const useSessionStorage: typeof import('@vueuse/core')['useSessionStorage']
   const useShare: typeof import('./composables/useShare')['useShare']
-  const useSharePoster: typeof import('./composables/useSharePoster')['useSharePoster']
   const useSlots: typeof import('vue')['useSlots']
   const useSorted: typeof import('@vueuse/core')['useSorted']
   const useSpeechRecognition: typeof import('@vueuse/core')['useSpeechRecognition']
@@ -304,21 +311,15 @@ declare global {
   const useStorage: typeof import('@vueuse/core')['useStorage']
   const useStorageAsync: typeof import('@vueuse/core')['useStorageAsync']
   const useStyleTag: typeof import('@vueuse/core')['useStyleTag']
-  const useSubscribeMessage: typeof import('./composables/useSubscribeMessage')['useSubscribeMessage']
   const useSupported: typeof import('@vueuse/core')['useSupported']
   const useSwipe: typeof import('@vueuse/core')['useSwipe']
-  const useTabbar: typeof import('./composables/useTabbar')['useTabbar']
-  const useTabbarActive: typeof import('./composables/useTabbarActive')['useTabbarActive']
   const useTemplateRefsList: typeof import('@vueuse/core')['useTemplateRefsList']
   const useTextDirection: typeof import('@vueuse/core')['useTextDirection']
   const useTextSelection: typeof import('@vueuse/core')['useTextSelection']
   const useTextareaAutosize: typeof import('@vueuse/core')['useTextareaAutosize']
-  const useTheme: typeof import('./composables/useTheme')['useTheme']
-  const useThemeStore: typeof import('./store/themeStore')['useThemeStore']
   const useThrottle: typeof import('@vueuse/core')['useThrottle']
   const useThrottleFn: typeof import('@vueuse/core')['useThrottleFn']
   const useThrottledRefHistory: typeof import('@vueuse/core')['useThrottledRefHistory']
-  const useTicketStats: typeof import('./composables/useTicketStats')['useTicketStats']
   const useTimeAgo: typeof import('@vueuse/core')['useTimeAgo']
   const useTimeout: typeof import('@vueuse/core')['useTimeout']
   const useTimeoutFn: typeof import('@vueuse/core')['useTimeoutFn']
@@ -330,6 +331,7 @@ declare global {
   const useToast: typeof import('@wot-ui/ui')['useToast']
   const useToggle: typeof import('@vueuse/core')['useToggle']
   const useTransition: typeof import('@vueuse/core')['useTransition']
+  const useUploadQueueStore: typeof import('./store/uploadQueueStore')['useUploadQueueStore']
   const useUrlSearchParams: typeof import('@vueuse/core')['useUrlSearchParams']
   const useUserMedia: typeof import('@vueuse/core')['useUserMedia']
   const useUserStore: typeof import('./store/userStore')['useUserStore']
@@ -338,7 +340,6 @@ declare global {
   const useVibrate: typeof import('@vueuse/core')['useVibrate']
   const useVirtualList: typeof import('@vueuse/core')['useVirtualList']
   const useWakeLock: typeof import('@vueuse/core')['useWakeLock']
-  const useWatermark: typeof import('./composables/useWatermark')['useWatermark']
   const useWebNotification: typeof import('@vueuse/core')['useWebNotification']
   const useWebSocket: typeof import('@vueuse/core')['useWebSocket']
   const useWebWorker: typeof import('@vueuse/core')['useWebWorker']
@@ -347,6 +348,7 @@ declare global {
   const useWindowScroll: typeof import('@vueuse/core')['useWindowScroll']
   const useWindowSize: typeof import('@vueuse/core')['useWindowSize']
   const useWxLogin: typeof import('./composables/useWxLogin')['useWxLogin']
+  const validatePasswordComplexity: typeof import('./utils/password')['validatePasswordComplexity']
   const watch: typeof import('vue')['watch']
   const watchArray: typeof import('@vueuse/core')['watchArray']
   const watchAtMost: typeof import('@vueuse/core')['watchAtMost']
@@ -380,15 +382,16 @@ declare module 'vue' {
     readonly EVIDENCE_CHUNK_SIZE_BYTES: UnwrapRef<typeof import('./utils/evidenceUpload')['EVIDENCE_CHUNK_SIZE_BYTES']>
     readonly EffectScope: UnwrapRef<typeof import('vue')['EffectScope']>
     readonly EvidenceUploadCancelledError: UnwrapRef<typeof import('./utils/evidenceUpload')['EvidenceUploadCancelledError']>
+    readonly PASSWORD_COMPLEXITY_HINT: UnwrapRef<typeof import('./utils/password')['PASSWORD_COMPLEXITY_HINT']>
     readonly Storage: UnwrapRef<typeof import('./utils/storage')['Storage']>
-    readonly TEMPLATE_IDS: UnwrapRef<typeof import('./composables/useSubscribeMessage')['TEMPLATE_IDS']>
     readonly acceptHMRUpdate: UnwrapRef<typeof import('pinia')['acceptHMRUpdate']>
+    readonly addDaysYmd: UnwrapRef<typeof import('./utils/date')['addDaysYmd']>
     readonly asyncComputed: UnwrapRef<typeof import('@vueuse/core')['asyncComputed']>
     readonly autoResetRef: UnwrapRef<typeof import('@vueuse/core')['autoResetRef']>
-    readonly buildEvidencePocSummary: UnwrapRef<typeof import('./utils/evidenceCapture')['buildEvidencePocSummary']>
     readonly capturePhotoFromCamera: UnwrapRef<typeof import('./utils/evidenceCapture')['capturePhotoFromCamera']>
     readonly captureVideoFromCamera: UnwrapRef<typeof import('./utils/evidenceCapture')['captureVideoFromCamera']>
     readonly clampVideoDuration: UnwrapRef<typeof import('./utils/evidenceCapture')['clampVideoDuration']>
+    readonly computeMpNavMetrics: UnwrapRef<typeof import('./utils/mpLayout')['computeMpNavMetrics']>
     readonly computed: UnwrapRef<typeof import('vue')['computed']>
     readonly computedAsync: UnwrapRef<typeof import('@vueuse/core')['computedAsync']>
     readonly computedEager: UnwrapRef<typeof import('@vueuse/core')['computedEager']>
@@ -417,18 +420,24 @@ declare module 'vue' {
     readonly eagerComputed: UnwrapRef<typeof import('@vueuse/core')['eagerComputed']>
     readonly effectScope: UnwrapRef<typeof import('vue')['effectScope']>
     readonly extendRef: UnwrapRef<typeof import('@vueuse/core')['extendRef']>
+    readonly formatBackendDeadlineToCnYmd: UnwrapRef<typeof import('./utils/date')['formatBackendDeadlineToCnYmd']>
+    readonly formatChineseToday: UnwrapRef<typeof import('./utils/date')['formatChineseToday']>
+    readonly formatDateTime: UnwrapRef<typeof import('./utils/date')['formatDateTime']>
+    readonly formatDateYmd: UnwrapRef<typeof import('./utils/date')['formatDateYmd']>
+    readonly generateMediaGuid: UnwrapRef<typeof import('./utils/password')['generateMediaGuid']>
     readonly getActivePinia: UnwrapRef<typeof import('pinia')['getActivePinia']>
     readonly getCurrentInstance: UnwrapRef<typeof import('vue')['getCurrentInstance']>
     readonly getCurrentPath: UnwrapRef<typeof import('./utils/index')['getCurrentPath']>
     readonly getCurrentScope: UnwrapRef<typeof import('vue')['getCurrentScope']>
     readonly getEvidenceFileMetadata: UnwrapRef<typeof import('./utils/evidenceUpload')['getEvidenceFileMetadata']>
     readonly getEvidenceSessionStorageKey: UnwrapRef<typeof import('./utils/evidenceUpload')['getEvidenceSessionStorageKey']>
-    readonly getSystemTheme: UnwrapRef<typeof import('./utils/systemTheme')['getSystemTheme']>
+    readonly getMpNavMetrics: UnwrapRef<typeof import('./utils/mpLayout')['getMpNavMetrics']>
+    readonly getWeixinFileSize: UnwrapRef<typeof import('./utils/evidenceCapture')['getWeixinFileSize']>
     readonly h: UnwrapRef<typeof import('vue')['h']>
     readonly ignorableWatch: UnwrapRef<typeof import('@vueuse/core')['ignorableWatch']>
-    readonly initializeThemeOnce: UnwrapRef<typeof import('./utils/systemTheme')['initializeThemeOnce']>
     readonly inject: UnwrapRef<typeof import('vue')['inject']>
     readonly injectLocal: UnwrapRef<typeof import('@vueuse/core')['injectLocal']>
+    readonly isDeadlineOverdue: UnwrapRef<typeof import('./utils/date')['isDeadlineOverdue']>
     readonly isDefined: UnwrapRef<typeof import('@vueuse/core')['isDefined']>
     readonly isProxy: UnwrapRef<typeof import('vue')['isProxy']>
     readonly isReactive: UnwrapRef<typeof import('vue')['isReactive']>
@@ -441,6 +450,7 @@ declare module 'vue' {
     readonly mapStores: UnwrapRef<typeof import('pinia')['mapStores']>
     readonly mapWritableState: UnwrapRef<typeof import('pinia')['mapWritableState']>
     readonly markRaw: UnwrapRef<typeof import('vue')['markRaw']>
+    readonly maskMobile: UnwrapRef<typeof import('./utils/password')['maskMobile']>
     readonly nextTick: UnwrapRef<typeof import('vue')['nextTick']>
     readonly onActivated: UnwrapRef<typeof import('vue')['onActivated']>
     readonly onAddToFavorites: UnwrapRef<typeof import('@dcloudio/uni-app')['onAddToFavorites']>
@@ -487,6 +497,7 @@ declare module 'vue' {
     readonly persistPlugin: UnwrapRef<typeof import('./store/persist')['persistPlugin']>
     readonly provide: UnwrapRef<typeof import('vue')['provide']>
     readonly provideLocal: UnwrapRef<typeof import('@vueuse/core')['provideLocal']>
+    readonly reLaunchLogin: UnwrapRef<typeof import('./utils/mpNav')['reLaunchLogin']>
     readonly reactify: UnwrapRef<typeof import('@vueuse/core')['reactify']>
     readonly reactifyObject: UnwrapRef<typeof import('@vueuse/core')['reactifyObject']>
     readonly reactive: UnwrapRef<typeof import('vue')['reactive']>
@@ -500,9 +511,11 @@ declare module 'vue' {
     readonly refDefault: UnwrapRef<typeof import('@vueuse/core')['refDefault']>
     readonly refThrottled: UnwrapRef<typeof import('@vueuse/core')['refThrottled']>
     readonly refWithControl: UnwrapRef<typeof import('@vueuse/core')['refWithControl']>
+    readonly resetMpNavMetricsCache: UnwrapRef<typeof import('./utils/mpLayout')['resetMpNavMetricsCache']>
     readonly resolveComponent: UnwrapRef<typeof import('vue')['resolveComponent']>
     readonly resolveRef: UnwrapRef<typeof import('@vueuse/core')['resolveRef']>
     readonly resolveUnref: UnwrapRef<typeof import('@vueuse/core')['resolveUnref']>
+    readonly returnToTasksPage: UnwrapRef<typeof import('./utils/mpNav')['returnToTasksPage']>
     readonly setActivePinia: UnwrapRef<typeof import('pinia')['setActivePinia']>
     readonly setMapStoreSuffix: UnwrapRef<typeof import('pinia')['setMapStoreSuffix']>
     readonly shallowReactive: UnwrapRef<typeof import('vue')['shallowReactive']>
@@ -510,13 +523,13 @@ declare module 'vue' {
     readonly shallowRef: UnwrapRef<typeof import('vue')['shallowRef']>
     readonly shouldUseChunkUpload: UnwrapRef<typeof import('./utils/evidenceCapture')['shouldUseChunkUpload']>
     readonly storeToRefs: UnwrapRef<typeof import('pinia')['storeToRefs']>
-    readonly subscribeSystemThemeChange: UnwrapRef<typeof import('./utils/systemTheme')['subscribeSystemThemeChange']>
+    readonly switchToTab: UnwrapRef<typeof import('./utils/mpNav')['switchToTab']>
     readonly syncRef: UnwrapRef<typeof import('@vueuse/core')['syncRef']>
     readonly syncRefs: UnwrapRef<typeof import('@vueuse/core')['syncRefs']>
     readonly templateRef: UnwrapRef<typeof import('@vueuse/core')['templateRef']>
-    readonly themeColorOptions: UnwrapRef<typeof import('./composables/useTheme')['themeColorOptions']>
     readonly throttledRef: UnwrapRef<typeof import('@vueuse/core')['throttledRef']>
     readonly throttledWatch: UnwrapRef<typeof import('@vueuse/core')['throttledWatch']>
+    readonly toCnIsoNow: UnwrapRef<typeof import('./utils/date')['toCnIsoNow']>
     readonly toLoginPage: UnwrapRef<typeof import('./utils/toLoginPage')['toLoginPage']>
     readonly toRaw: UnwrapRef<typeof import('vue')['toRaw']>
     readonly toReactive: UnwrapRef<typeof import('@vueuse/core')['toReactive']>
@@ -535,7 +548,6 @@ declare module 'vue' {
     readonly uploadCapturedEvidence: UnwrapRef<typeof import('./utils/evidenceCapture')['uploadCapturedEvidence']>
     readonly uploadEvidenceFile: UnwrapRef<typeof import('./utils/evidenceUpload')['uploadEvidenceFile']>
     readonly useActiveElement: UnwrapRef<typeof import('@vueuse/core')['useActiveElement']>
-    readonly useAiChat: UnwrapRef<typeof import('./composables/useAiChat')['useAiChat']>
     readonly useAnimate: UnwrapRef<typeof import('@vueuse/core')['useAnimate']>
     readonly useArrayDifference: UnwrapRef<typeof import('@vueuse/core')['useArrayDifference']>
     readonly useArrayEvery: UnwrapRef<typeof import('@vueuse/core')['useArrayEvery']>
@@ -563,7 +575,6 @@ declare module 'vue' {
     readonly useClipboardItems: UnwrapRef<typeof import('@vueuse/core')['useClipboardItems']>
     readonly useCloned: UnwrapRef<typeof import('@vueuse/core')['useCloned']>
     readonly useColorMode: UnwrapRef<typeof import('@vueuse/core')['useColorMode']>
-    readonly useConfigStore: UnwrapRef<typeof import('./store/configStore')['useConfigStore']>
     readonly useConfirmDialog: UnwrapRef<typeof import('@vueuse/core')['useConfirmDialog']>
     readonly useCounter: UnwrapRef<typeof import('@vueuse/core')['useCounter']>
     readonly useCssModule: UnwrapRef<typeof import('vue')['useCssModule']>
@@ -608,7 +619,6 @@ declare module 'vue' {
     readonly useGlobalLoading: UnwrapRef<typeof import('./composables/useGlobalLoading')['useGlobalLoading']>
     readonly useGlobalMessage: UnwrapRef<typeof import('./composables/useGlobalMessage')['useGlobalMessage']>
     readonly useGlobalToast: UnwrapRef<typeof import('./composables/useGlobalToast')['useGlobalToast']>
-    readonly useI18nNavTitle: UnwrapRef<typeof import('./composables/useI18nNavTitle')['useI18nNavTitle']>
     readonly useIdle: UnwrapRef<typeof import('@vueuse/core')['useIdle']>
     readonly useImage: UnwrapRef<typeof import('@vueuse/core')['useImage']>
     readonly useInfiniteScroll: UnwrapRef<typeof import('@vueuse/core')['useInfiniteScroll']>
@@ -617,7 +627,6 @@ declare module 'vue' {
     readonly useIntervalFn: UnwrapRef<typeof import('@vueuse/core')['useIntervalFn']>
     readonly useKeyModifier: UnwrapRef<typeof import('@vueuse/core')['useKeyModifier']>
     readonly useLastChanged: UnwrapRef<typeof import('@vueuse/core')['useLastChanged']>
-    readonly useListPage: UnwrapRef<typeof import('./composables/useListPage')['useListPage']>
     readonly useLocalStorage: UnwrapRef<typeof import('@vueuse/core')['useLocalStorage']>
     readonly useMagicKeys: UnwrapRef<typeof import('@vueuse/core')['useMagicKeys']>
     readonly useManualRefHistory: UnwrapRef<typeof import('@vueuse/core')['useManualRefHistory']>
@@ -629,6 +638,7 @@ declare module 'vue' {
     readonly useMouse: UnwrapRef<typeof import('@vueuse/core')['useMouse']>
     readonly useMouseInElement: UnwrapRef<typeof import('@vueuse/core')['useMouseInElement']>
     readonly useMousePressed: UnwrapRef<typeof import('@vueuse/core')['useMousePressed']>
+    readonly useMpSessionStore: UnwrapRef<typeof import('./store/mpSessionStore')['useMpSessionStore']>
     readonly useMutationObserver: UnwrapRef<typeof import('@vueuse/core')['useMutationObserver']>
     readonly useNavigatorLanguage: UnwrapRef<typeof import('@vueuse/core')['useNavigatorLanguage']>
     readonly useNetwork: UnwrapRef<typeof import('@vueuse/core')['useNetwork']>
@@ -673,21 +683,15 @@ declare module 'vue' {
     readonly useStorage: UnwrapRef<typeof import('@vueuse/core')['useStorage']>
     readonly useStorageAsync: UnwrapRef<typeof import('@vueuse/core')['useStorageAsync']>
     readonly useStyleTag: UnwrapRef<typeof import('@vueuse/core')['useStyleTag']>
-    readonly useSubscribeMessage: UnwrapRef<typeof import('./composables/useSubscribeMessage')['useSubscribeMessage']>
     readonly useSupported: UnwrapRef<typeof import('@vueuse/core')['useSupported']>
     readonly useSwipe: UnwrapRef<typeof import('@vueuse/core')['useSwipe']>
-    readonly useTabbar: UnwrapRef<typeof import('./composables/useTabbar')['useTabbar']>
-    readonly useTabbarActive: UnwrapRef<typeof import('./composables/useTabbarActive')['useTabbarActive']>
     readonly useTemplateRefsList: UnwrapRef<typeof import('@vueuse/core')['useTemplateRefsList']>
     readonly useTextDirection: UnwrapRef<typeof import('@vueuse/core')['useTextDirection']>
     readonly useTextSelection: UnwrapRef<typeof import('@vueuse/core')['useTextSelection']>
     readonly useTextareaAutosize: UnwrapRef<typeof import('@vueuse/core')['useTextareaAutosize']>
-    readonly useTheme: UnwrapRef<typeof import('./composables/useTheme')['useTheme']>
-    readonly useThemeStore: UnwrapRef<typeof import('./store/themeStore')['useThemeStore']>
     readonly useThrottle: UnwrapRef<typeof import('@vueuse/core')['useThrottle']>
     readonly useThrottleFn: UnwrapRef<typeof import('@vueuse/core')['useThrottleFn']>
     readonly useThrottledRefHistory: UnwrapRef<typeof import('@vueuse/core')['useThrottledRefHistory']>
-    readonly useTicketStats: UnwrapRef<typeof import('./composables/useTicketStats')['useTicketStats']>
     readonly useTimeAgo: UnwrapRef<typeof import('@vueuse/core')['useTimeAgo']>
     readonly useTimeout: UnwrapRef<typeof import('@vueuse/core')['useTimeout']>
     readonly useTimeoutFn: UnwrapRef<typeof import('@vueuse/core')['useTimeoutFn']>
@@ -699,6 +703,7 @@ declare module 'vue' {
     readonly useToast: UnwrapRef<typeof import('@wot-ui/ui')['useToast']>
     readonly useToggle: UnwrapRef<typeof import('@vueuse/core')['useToggle']>
     readonly useTransition: UnwrapRef<typeof import('@vueuse/core')['useTransition']>
+    readonly useUploadQueueStore: UnwrapRef<typeof import('./store/uploadQueueStore')['useUploadQueueStore']>
     readonly useUrlSearchParams: UnwrapRef<typeof import('@vueuse/core')['useUrlSearchParams']>
     readonly useUserMedia: UnwrapRef<typeof import('@vueuse/core')['useUserMedia']>
     readonly useUserStore: UnwrapRef<typeof import('./store/userStore')['useUserStore']>
@@ -707,7 +712,6 @@ declare module 'vue' {
     readonly useVibrate: UnwrapRef<typeof import('@vueuse/core')['useVibrate']>
     readonly useVirtualList: UnwrapRef<typeof import('@vueuse/core')['useVirtualList']>
     readonly useWakeLock: UnwrapRef<typeof import('@vueuse/core')['useWakeLock']>
-    readonly useWatermark: UnwrapRef<typeof import('./composables/useWatermark')['useWatermark']>
     readonly useWebNotification: UnwrapRef<typeof import('@vueuse/core')['useWebNotification']>
     readonly useWebSocket: UnwrapRef<typeof import('@vueuse/core')['useWebSocket']>
     readonly useWebWorker: UnwrapRef<typeof import('@vueuse/core')['useWebWorker']>
@@ -716,6 +720,7 @@ declare module 'vue' {
     readonly useWindowScroll: UnwrapRef<typeof import('@vueuse/core')['useWindowScroll']>
     readonly useWindowSize: UnwrapRef<typeof import('@vueuse/core')['useWindowSize']>
     readonly useWxLogin: UnwrapRef<typeof import('./composables/useWxLogin')['useWxLogin']>
+    readonly validatePasswordComplexity: UnwrapRef<typeof import('./utils/password')['validatePasswordComplexity']>
     readonly watch: UnwrapRef<typeof import('vue')['watch']>
     readonly watchArray: UnwrapRef<typeof import('@vueuse/core')['watchArray']>
     readonly watchAtMost: UnwrapRef<typeof import('@vueuse/core')['watchAtMost']>

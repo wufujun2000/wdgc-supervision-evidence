@@ -26,6 +26,6 @@ function persist({ store }: PiniaPluginContext, excludedIds: string[]) {
 }
 
 export function persistPlugin(context: PiniaPluginContext) {
-  // 调用persist函数，并传入排除列表
-  persist(context, ['temp', 'theme'])
+  // 业务会话（任务/媒体）不跨账号持久化，避免切换账号或冻结后串数据
+  persist(context, ['temp', 'theme', 'mpSession'])
 }

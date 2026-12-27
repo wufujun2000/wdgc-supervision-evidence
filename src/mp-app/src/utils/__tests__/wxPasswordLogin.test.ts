@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   login: vi.fn(),
   mpPasswordLogin: vi.fn(),
   wxBind: vi.fn(),
+  wxPhoneLogin: vi.fn(),
   getCurrentUserInfo: vi.fn(),
 }))
 
@@ -19,6 +20,7 @@ vi.mock('@/api/module_system/auth', () => ({
     login: mocks.login,
     mpPasswordLogin: mocks.mpPasswordLogin,
     wxBind: mocks.wxBind,
+    wxPhoneLogin: mocks.wxPhoneLogin,
   },
 }))
 
@@ -49,6 +51,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   mocks.login.mockResolvedValue(loginResult())
   mocks.mpPasswordLogin.mockResolvedValue(loginResult())
+  mocks.wxPhoneLogin.mockResolvedValue(loginResult())
   mocks.getCurrentUserInfo.mockResolvedValue({ id: 1, username: 'member' })
 })
 
@@ -84,5 +87,18 @@ describe('小程序与通用账密登录分流', () => {
     expect(store.userInfo).toMatchObject({ id: 1, username: 'member' })
     expect(mocks.wxBind).not.toHaveBeenCalled()
     expect(mocks.login).not.toHaveBeenCalled()
+  })
+
+  it('wxPhoneLogin 强制同时传入 phone code 与 uni.login login_code', async () => {
+    const uniLogin = vi.fn().mockResolvedValueOnce({ code: 'login-code-xyz' })
+    vi.stubGlobal('uni', { login: uniLogin, showToast: vi.fn() })
+    const { wxPhoneLogin } = useWxLogin()
+
+    await wxPhoneLogin('phone-code-123')
+
+    expect(mocks.wxPhoneLogin).toHaveBeenCalledWith({
+      code: 'phone-code-123',
+      login_code: 'login-code-xyz',
+    })
   })
 })

@@ -62,11 +62,21 @@ async function handleUnauthorized(method: Method, rawData: any): Promise<unknown
   const userStore = useUserStore()
   const role = config.meta?.authRole
   const message = getErrorMessage(HttpStatus.UNAUTHORIZED, rawData)
+  const errorCode = rawData?.error_code ?? null
 
   if (role === 'refreshToken')
     throw new Error(message)
   if (role === 'login' || role === 'visitor')
-    return throwApiError(message, config)
+    return throwApiError(message, config, { statusCode: HttpStatus.UNAUTHORIZED, rawData })
+  if (errorCode === 'ENTERPRISE_FROZEN') {
+    // 企业已冻结：服务端已清退会话，严禁盲目刷 token；抛出稳定错误码交由页面保留历史只读提示
+    userStore.clearTokens()
+    return throwApiError(message, config, { statusCode: HttpStatus.UNAUTHORIZED, rawData })
+  }
+  if (errorCode === 'USER_DISABLED') {
+    handleAuthExpired(userStore)
+    return throwApiError(message, config, { statusCode: HttpStatus.UNAUTHORIZED, rawData })
+  }
   if (method.url?.includes('/auth/logout')) {
     handleAuthExpired(userStore)
     throw new Error(message)

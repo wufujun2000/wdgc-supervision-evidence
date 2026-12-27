@@ -1,0 +1,84 @@
+/**
+ * 移动端（微信小程序）履证深海蓝＋清透冰蓝视觉 Token（单向消费自 handoff/mp-app-prototype-v1.0 @ 65919f8）。
+ * 仅定义纯 SCSS 变量与可复用混入，供各页面/组件按需 @use。
+ */
+
+$brand-primary: #2d69c1;
+$brand-primary-soft: #edf4ff;
+$brand-primary-border: #ccddf3;
+$brand-deep: #1c3455;
+$brand-title-deep: #1e365a;
+$brand-hero-gradient: linear-gradient(135deg, #1c3455 0%, #2d5688 100%);
+$brand-banner-gradient: linear-gradient(110deg, #1d3b69 0%, #274d82 100%);
+
+$bg-page: #f4f6f9;
+$bg-login-gradient: linear-gradient(155deg, #eef4ff 0%, #f8faff 48%, #ffffff 100%);
+$bg-card: #ffffff;
+$bg-login-card: rgba(255, 255, 255, 0.94);
+$bg-subcard: #f7f9fc;
+$bg-media-canvas: #18222d;
+$bg-tabbar-glass: rgba(255, 255, 255, 0.94);
+
+$border-light: #e4e9ef;
+$border-card: #e7ebf1;
+$border-login-card: #e3ebf8;
+$border-divider: #eef2f6;
+
+$shadow-soft: 0 12rpx 36rpx rgba(52, 82, 125, 0.06);
+$shadow-banner: 0 10rpx 28rpx rgba(29, 59, 105, 0.14);
+
+$text-primary: #253449;
+$text-secondary: #637187;
+$text-tertiary: #8c98a8;
+$text-on-dark: #ffffff;
+$text-on-dark-muted: rgba(255, 255, 255, 0.78);
+
+$wechat-green: #269d70;
+
+$status-success: #2b9b83;
+$status-success-bg: #e9f7f1;
+$status-warning: #d97706;
+$status-warning-bg: #fff5e9;
+$status-danger: #cf5a52;
+$status-danger-bg: #fff0ef;
+
+/* 四色柔彩图标底与前景 */
+$soft-blue-bg: #edf3ff;
+$soft-blue-fg: #2d69c1;
+$soft-orange-bg: #fff5e9;
+$soft-orange-fg: #d97706;
+$soft-red-bg: #fff0ef;
+$soft-red-fg: #cf5a52;
+$soft-green-bg: #e9f7f1;
+$soft-green-fg: #2b9b83;
+$soft-purple-bg: #f3effe;
+$soft-purple-fg: #6b52c9;
+
+/* 浅蓝同步提示条 */
+$sync-banner-bg: #edf4ff;
+$sync-banner-border: #dce8fc;
+$sync-banner-text: #3a68b8;
+
+$radius-card: 16rpx;
+$radius-login-card: 24rpx;
+$radius-control: 12rpx;
+$radius-pill: 999rpx;
+
+$space-page: 24rpx;
+$space-card: 24rpx;
+$tabbar-safe-padding: calc(184rpx + env(safe-area-inset-bottom));
+
+@mixin card-surface {
+  background-color: $bg-card;
+  border-radius: $radius-card;
+  border: 1rpx solid $border-card;
+  padding: $space-card;
+}
+
+@mixin soft-info-banner {
+  background-color: $sync-banner-bg;
+  border: 1rpx solid $sync-banner-border;
+  border-radius: $radius-control;
+  padding: 18rpx 20rpx;
+  color: $text-primary;
+}

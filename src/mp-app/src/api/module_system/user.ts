@@ -249,6 +249,8 @@ export interface UserInfo extends BaseType {
   position_names?: positionSelectorType['name'][]
   position_ids?: positionSelectorType['id'][]
   is_superuser?: boolean
+  tenant_id?: number | null
+  pwd_must_change?: boolean
   last_login?: string
   gitee_login?: string
   github_login?: string

@@ -138,7 +138,7 @@ export default {
     width: 100%;
     height: 128rpx;
     line-height: 128rpx;
-    @apply wot-text-text-main;
+    color: #253449;
     font-size: 30rpx;
     padding: 0 12rpx;
     box-sizing: border-box;
@@ -152,11 +152,11 @@ export default {
 
     font-size: 28rpx;
     line-height: 1.8;
-    @apply wot-text-text-secondary;
+    color: #637187;
     text-align: left;
     font-weight: 550;
     &-protocol {
-      @apply wot-text-primary-6;
+      color: #2d69c1;
     }
   }
 
