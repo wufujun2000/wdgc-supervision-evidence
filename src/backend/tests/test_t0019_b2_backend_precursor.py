@@ -575,6 +575,9 @@ class TestT0019BusinessGatesAndMpAuth:
         )
 
         # 即使 rectify_deadline 已超期（2020-01-01），原留证人 SA1 仍可正常销项，且 submit_note 不会被覆盖
+        from t0036_media_helpers import seed_rectify_close_media
+
+        seed_rectify_close_media(n1_id)
         close_ok = test_client.post(
             f"/tenant/projects/{pid}/nodes/{n1_id}/rectify-close",
             json={"rectify_note": "z" * 500},
@@ -593,6 +596,7 @@ class TestT0019BusinessGatesAndMpAuth:
             headers=hdr_sa1,
         )
         assert n2_sub.status_code == 200
+        seed_rectify_close_media(n2_id)
         sp_close = test_client.post(
             f"/tenant/projects/{pid}/nodes/{n2_id}/rectify-close",
             json={"rectify_note": "专监兜底销项"},

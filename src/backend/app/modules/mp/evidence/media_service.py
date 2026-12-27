@@ -909,6 +909,12 @@ class EvidenceMediaService:
         context = TenantRequestContext.get()
         member_id = context.member_id if context is not None else 0
         user_id = self.auth.user.id or 0
+        if media.status == "disposed":
+            raise self._error(
+                "该证据已按到期销毁审批单完成受控销毁，不可预览。",
+                RET.CONFLICT,
+                error_code=error_codes.EVIDENCE_DISPOSAL_FORBIDDEN,
+            )
         if media.integrity_status == "tampered":
             await self._audit(
                 event_type="evidence_preview",
@@ -963,6 +969,12 @@ class EvidenceMediaService:
 
     async def verify_media_hash(self, media_id: int) -> EvidenceHashVerifyOutSchema:
         media = await self._load_visible_media(media_id)
+        if media.status == "disposed":
+            raise self._error(
+                "该证据已按到期销毁审批单完成受控销毁，不可再执行哈希核验。",
+                RET.CONFLICT,
+                error_code=error_codes.EVIDENCE_DISPOSAL_FORBIDDEN,
+            )
         tenant_id = media.tenant_id
         context = TenantRequestContext.get()
         member_id = context.member_id if context is not None else 0

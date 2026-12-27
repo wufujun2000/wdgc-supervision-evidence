@@ -48,6 +48,33 @@ class ProjectNodeCreateSchema(BaseModel):
         return self
 
 
+def _normalize_rectify_deadline_value(value: object) -> object:
+    """将纯日期 YYYY-MM-DD 归一化至东八区 23:59:59+08:00 后转为 UTC，兼容 aware/naive datetime。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if _DATE_ONLY_RE.fullmatch(raw):
+            d = date.fromisoformat(raw)
+            return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=_CN_TZ).astimezone(UTC)
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return value
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_CN_TZ)
+        return dt.astimezone(UTC)
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=_CN_TZ).astimezone(UTC)
+        return value.astimezone(UTC)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, 23, 59, 59, tzinfo=_CN_TZ).astimezone(UTC)
+    return value
+
+
 class ProjectNodeSubmitSchema(BaseModel):
     """节点履职提交闭环（无审批流：无隐患直达 closed_normal，报隐患入 pending_rectify）。"""
 
@@ -59,29 +86,30 @@ class ProjectNodeSubmitSchema(BaseModel):
     @field_validator("rectify_deadline", mode="before")
     @classmethod
     def normalize_rectify_deadline(cls, value: object) -> object:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            raw = value.strip()
-            if not raw:
-                return None
-            if _DATE_ONLY_RE.fullmatch(raw):
-                d = date.fromisoformat(raw)
-                return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=_CN_TZ).astimezone(UTC)
-            try:
-                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            except ValueError:
-                return value
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=_CN_TZ)
-            return dt.astimezone(UTC)
-        if isinstance(value, datetime):
-            if value.tzinfo is None:
-                return value.replace(tzinfo=_CN_TZ).astimezone(UTC)
-            return value.astimezone(UTC)
-        if isinstance(value, date):
-            return datetime(value.year, value.month, value.day, 23, 59, 59, tzinfo=_CN_TZ).astimezone(UTC)
-        return value
+        return _normalize_rectify_deadline_value(value)
+
+
+class ProjectNodeRectifyInfoUpdateSchema(BaseModel):
+    """pending_rectify 态隐患说明与整改期限受控更新入参（T-0036 DoD #6，严禁触碰 rectify_note）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    submit_note: str | None = Field(default=None, max_length=500, description="隐患说明（最多 500 字）")
+    rectify_deadline: datetime | None = Field(
+        default=None, description="整改期限（纯日期 YYYY-MM-DD 归一化至东八区 23:59:59+08:00）"
+    )
+    expected_lock_version: int = Field(..., ge=0, description="乐观锁版本号（必填）")
+
+    @field_validator("rectify_deadline", mode="before")
+    @classmethod
+    def normalize_rectify_deadline(cls, value: object) -> object:
+        return _normalize_rectify_deadline_value(value)
+
+    @model_validator(mode="after")
+    def validate_at_least_one_field(self) -> "ProjectNodeRectifyInfoUpdateSchema":
+        if not ({"submit_note", "rectify_deadline"} & self.model_fields_set):
+            raise ValueError("submit_note 与 rectify_deadline 至少须传入一项")
+        return self
 
 
 class ProjectNodeRectifyCloseSchema(BaseModel):

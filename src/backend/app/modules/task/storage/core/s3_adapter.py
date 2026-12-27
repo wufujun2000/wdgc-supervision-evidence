@@ -365,6 +365,34 @@ class S3StorageAdapter(BaseStorageAdapter):
     async def hash_evidence_object(self, remote_key: str, version_id: str) -> str:
         return await asyncio.to_thread(self._sync_hash_evidence_object, remote_key, version_id)
 
+    def _sync_download_evidence_object(self, remote_key: str, version_id: str, dest_path: str) -> str:
+        """只读流式下载指定版本对象至私有临时文件并同步计算 SHA256，严禁任何删除或对象锁操作。"""
+        body: Any = None
+        try:
+            response = self.client.get_object(
+                Bucket=self._require_bucket(), Key=remote_key, VersionId=version_id
+            )
+            body = response["Body"]
+            digest = hashlib.sha256()
+            with open(dest_path, "wb") as out:
+                while True:
+                    chunk = body.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    digest.update(chunk)
+            return digest.hexdigest().lower()
+        except Exception:
+            logger.exception('S3 只读流式下载证据对象失败')
+            raise
+        finally:
+            close = getattr(body, "close", None)
+            if callable(close):
+                close()
+
+    async def download_evidence_object(self, remote_key: str, version_id: str, dest_path: str) -> str:
+        return await asyncio.to_thread(self._sync_download_evidence_object, remote_key, version_id, dest_path)
+
     def _sync_close(self) -> None:
         """关闭 boto3 客户端连接。"""
         close = getattr(self.client, "close", None)

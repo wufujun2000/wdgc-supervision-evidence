@@ -601,12 +601,19 @@ def test_new_migration_is_single_head_and_matches_metadata(tmp_path: Path) -> No
 
     cfg = Config(str(BASE_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BASE_DIR / "app" / "alembic"))
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["a9b0c1d2e3f4"]
+    script_dir = ScriptDirectory.from_config(cfg)
+    heads = script_dir.get_heads()
+    assert len(heads) == 1, heads
+    assert any(rev.revision == "a9b0c1d2e3f4" for rev in script_dir.walk_revisions())
 
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'media-mig.db'}")
     try:
         with engine.begin() as conn:
-            deps = [table for table in MappedBase.metadata.sorted_tables if table.name != "biz_evidence_media"]
+            deps = [
+                table
+                for table in MappedBase.metadata.sorted_tables
+                if table.name not in {"biz_evidence_media", "biz_evidence_disposal_record"}
+            ]
             MappedBase.metadata.create_all(conn, tables=deps)
             with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()

@@ -610,11 +610,13 @@ T0032_TABLES = (
     "biz_evidence_upload_session",
     "biz_evidence_upload_chunk",
     "biz_evidence_media",
+    "biz_evidence_archive_job",
+    "biz_evidence_disposal_record",
 )
 
 
 def test_t0032_five_tables_in_specs_and_tenant_chain():
-    """五表均纳入盘点规格与 tenant_id 链，且不读取物理对象键/临时路径等内部字段。"""
+    """T-0032 五表与 T-0036 两表均纳入盘点规格与 tenant_id 链，且不读取内部路径/物理键字段。"""
     for name in T0032_TABLES:
         spec = di.SPECS_BY_TABLE[name]
         assert spec.domain == "business"
@@ -625,6 +627,9 @@ def test_t0032_five_tables_in_specs_and_tenant_chain():
     assert "object_key" not in di.SPECS_BY_TABLE["biz_evidence_media"].fetch_columns
     assert "version_id" not in di.SPECS_BY_TABLE["biz_evidence_media"].fetch_columns
     assert "temp_path" not in di.SPECS_BY_TABLE["biz_evidence_upload_session"].fetch_columns
+    assert "package_path" not in di.SPECS_BY_TABLE["biz_evidence_archive_job"].fetch_columns
+    assert "attachment_storage_path" not in di.SPECS_BY_TABLE["biz_evidence_disposal_record"].fetch_columns
+    assert "approver_name" not in di.SPECS_BY_TABLE["biz_evidence_disposal_record"].fetch_columns
 
 
 def test_t0032_five_tables_classified_via_tenant_chain(seed_tables):
@@ -653,6 +658,14 @@ def test_t0032_five_tables_classified_via_tenant_chain(seed_tables):
         "biz_evidence_media": [
             {"id": 51, "tenant_id": 1, "object_key": "E2E-secret-object-key"},
             {"id": 52, "tenant_id": 2, "object_key": "隔离对象键"},
+        ],
+        "biz_evidence_archive_job": [
+            {"id": 61, "tenant_id": 1, "project_id": 1},
+            {"id": 62, "tenant_id": 2, "project_id": 2},
+        ],
+        "biz_evidence_disposal_record": [
+            {"id": 71, "tenant_id": 1, "project_id": 1, "media_id": 51},
+            {"id": 72, "tenant_id": 2, "project_id": 2, "media_id": 52},
         ],
     }
     report = build(dataset, seed_tables)

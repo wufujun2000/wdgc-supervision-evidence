@@ -15,6 +15,7 @@ from .schema import (
     ProjectNodeCreateSchema,
     ProjectNodeOutSchema,
     ProjectNodeRectifyCloseSchema,
+    ProjectNodeRectifyInfoUpdateSchema,
     ProjectNodeReviewCreateSchema,
     ProjectNodeReviewOutSchema,
     ProjectNodeSubmitSchema,
@@ -100,6 +101,22 @@ async def submit_project_node_controller(
 ) -> JSONResponse:
     result = await TenantProjectNodeService(auth, db).submit_project_node(project_id, node_id, data)
     return SuccessResponse(data=result, msg="提交项目节点成功")
+
+
+@TenantProjectNodeRouter.patch(
+    "/projects/{project_id}/nodes/{node_id}/rectify-info",
+    summary="待整改态受控更新隐患说明或整改期限（不改写整改闭合说明）",
+    response_model=ResponseSchema[ProjectNodeOutSchema],
+)
+async def update_project_node_rectify_info_controller(
+    auth: Annotated[AuthSchema, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(db_getter)],
+    project_id: Annotated[int, Path(description="项目ID", ge=1)],
+    node_id: Annotated[int, Path(description="项目节点ID", ge=1)],
+    data: ProjectNodeRectifyInfoUpdateSchema,
+) -> JSONResponse:
+    result = await TenantProjectNodeService(auth, db).update_rectify_info(project_id, node_id, data)
+    return SuccessResponse(data=result, msg="更新待整改信息成功")
 
 
 @TenantProjectNodeRouter.post(
